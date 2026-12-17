@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -22,6 +23,9 @@ public partial class MainWindow : Window
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent; private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue; private bool _netPrimed, _pingPending;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
+    private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Auto, SetLastError=true)] private static extern bool GlobalMemoryStatusEx([In,Out] MEMORYSTATUSEX lpBuffer);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hWnd,int id,uint fsModifiers,uint vk);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool UnregisterHotKey(IntPtr hWnd,int id);
 
@@ -55,7 +59,7 @@ public partial class MainWindow : Window
             float? vramTotal=Find(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??Find(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
             float? diskT=Find(sensors,HardwareType.Storage,SensorType.Temperature);
-            var ram=new Microsoft.VisualBasic.Devices.ComputerInfo(); double total=ram.TotalPhysicalMemory/1073741824d, free=ram.AvailablePhysicalMemory/1073741824d, used=total-free;
+            var mem=new MEMORYSTATUSEX(); GlobalMemoryStatusEx(mem); double total=mem.ullTotalPhys/1073741824d, free=mem.ullAvailPhys/1073741824d, used=total-free;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
             VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
