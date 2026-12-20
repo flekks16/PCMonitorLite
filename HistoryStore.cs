@@ -194,14 +194,14 @@ public sealed class HistoryStore : IAsyncDisposable
                 }
 
                 if (batch.Count >= 5 || (batch.Count > 0 && completed == delay))
-                {
                     await WriteBatchWithRetryAsync(connection, batch);
 
-                    if ((DateTime.UtcNow - lastCleanupUtc).TotalMinutes >= 10)
-                    {
-                        await CleanupWithRetryAsync(connection);
-                        lastCleanupUtc = DateTime.UtcNow;
-                    }
+                // Run retention cleanup on the writer's timed loop, even when no samples arrive.
+                // This keeps cleanup independent from successful batch writes.
+                if ((DateTime.UtcNow - lastCleanupUtc).TotalMinutes >= 1)
+                {
+                    await CleanupWithRetryAsync(connection);
+                    lastCleanupUtc = DateTime.UtcNow;
                 }
             }
 
@@ -319,13 +319,21 @@ public sealed class HistoryStore : IAsyncDisposable
             Pooling = true
         }.ToString());
 
-        await connection.OpenAsync(cancellationToken);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
-        await command.ExecuteNonQueryAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
 
-        return connection;
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private void SetStatus(string message) =>
