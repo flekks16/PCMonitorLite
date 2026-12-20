@@ -379,7 +379,7 @@ public partial class MainWindow : Window
     {
         var adapters = sensors.Where(x => x.GpuAdapter?.HardwareType == HardwareType.GpuIntel)
             .Select(x => x.GpuAdapter!)
-            .Distinct(ReferenceEqualityComparer.Instance)
+            .Distinct<IHardware>(ReferenceEqualityComparer.Instance)
             .ToList();
 
         return adapters.FirstOrDefault(adapter => sensors.Any(x =>
