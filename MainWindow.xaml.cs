@@ -69,7 +69,7 @@ public partial class MainWindow : Window
             var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.Now,cpuL.HasValue&&float.IsFinite(cpuL.Value)?cpuL.Value:double.NaN,gpuL.HasValue&&float.IsFinite(gpuL.Value)?gpuL.Value:double.NaN)); while(_history.Count>900) _history.Dequeue(); DrawHistory();
+            _history.Enqueue((DateTime.Now,cpuL.HasValue&&float.IsFinite(cpuL.Value)?cpuL.Value:double.NaN,gpuL.HasValue&&float.IsFinite(gpuL.Value)?gpuL.Value:double.NaN)); while(_history.Count>0 && _history.Peek().Time < DateTime.Now.AddMinutes(-15)) _history.Dequeue(); DrawHistory();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryRead?$"{used:0.0}G":"Н/Д",FmtMemorySensor(vramSensor));
             if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
             if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
@@ -77,9 +77,99 @@ public partial class MainWindow : Window
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
     private async void UpdateNetwork() { try { long rx=0,tx=0; foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) { if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue; var st=n.GetIPv4Statistics(); rx+=st.BytesReceived; tx+=st.BytesSent; } var now=DateTime.UtcNow; double sec=Math.Max((now-_lastNet).TotalSeconds,.1); if(_netPrimed) { NetDown.Text=$"↓ {Math.Max(0,rx-_lastRecv)/sec/1024:0} KB/s"; NetUp.Text=$"↑ {Math.Max(0,tx-_lastSent)/sec/1024:0} KB/s"; } _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true; if(!_pingPending && (now-_lastPing).TotalSeconds>=5) { _pingPending=true; _lastPing=now; try { using var ping=new Ping(); var reply=await ping.SendPingAsync("1.1.1.1",500); PingText.Text=reply.Status==IPStatus.Success?$"Ping {reply.RoundtripTime} ms":"Ping недоступен"; } catch { PingText.Text="Ping недоступен"; } finally { _pingPending=false; } } } catch { PingText.Text="Ping недоступен"; } }
-    private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
-    private void DrawHistory() { HistoryCanvas.Children.Clear(); var data=_history.ToArray(); if(data.Length<2||HistoryCanvas.ActualWidth<10)return; double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight; AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue); AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen); HistoryCaption.Text=$"CPU / GPU · {data.Length}s"; }
-    private void AddLine(double[] vals,double w,double h,Brush brush) { var pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9}; int start=Math.Max(0,vals.Length-900); for(int i=start;i<vals.Length;i++){if(!double.IsFinite(vals[i])){if(pts.Points.Count>1)HistoryCanvas.Children.Add(pts);pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};continue;}double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;double y=h-Math.Clamp(vals[i],0,100)/100*h;pts.Points.Add(new Point(x,y));}if(pts.Points.Count>1)HistoryCanvas.Children.Add(pts); }
+    private void UpdateProcesses()
+    {
+        Process[]? processes = null;
+        try
+        {
+            var now = DateTime.UtcNow;
+            double sec = Math.Max((now - _lastProc).TotalSeconds, .1);
+            processes = Process.GetProcesses();
+            var current = new Dictionary<int, TimeSpan>();
+            var list = new List<ProcRow>();
+
+            foreach (var process in processes)
+            {
+                try
+                {
+                    var totalCpu = process.TotalProcessorTime;
+                    double cpu = 0;
+                    if (_procCpu.TryGetValue(process.Id, out var previousCpu))
+                        cpu = (totalCpu - previousCpu).TotalMilliseconds / sec / Environment.ProcessorCount;
+                    current[process.Id] = totalCpu;
+                    if (cpu > .15)
+                        list.Add(new ProcRow(process.ProcessName, $"CPU {cpu:0.0}%"));
+                }
+                catch
+                {
+                    // A process may exit or become inaccessible while being sampled.
+                }
+            }
+
+            _procCpu.Clear();
+            foreach (var item in current)
+                _procCpu[item.Key] = item.Value;
+            _lastProc = now;
+            ProcessList.ItemsSource = list
+                .OrderByDescending(x => double.TryParse(x.Cpu.Replace("CPU ", "").Replace("%", ""), out var value) ? value : 0)
+                .Take(6)
+                .ToList();
+        }
+        catch
+        {
+            // Keep the UI responsive if process enumeration fails.
+        }
+        finally
+        {
+            if (processes is not null)
+            {
+                foreach (var process in processes)
+                {
+                    try { process.Dispose(); }
+                    catch { /* Continue releasing the remaining process handles. */ }
+                }
+            }
+        }
+    }
+    private void DrawHistory()
+    {
+        HistoryCanvas.Children.Clear();
+        var cutoff = DateTime.Now.AddMinutes(-15);
+        var data = _history.Where(sample => sample.Time >= cutoff).ToArray();
+        if (data.Length < 2 || HistoryCanvas.ActualWidth < 10)
+            return;
+
+        double width = HistoryCanvas.ActualWidth;
+        double height = HistoryCanvas.ActualHeight;
+        AddLine(data.Select(sample => (sample.Time, sample.Cpu)).ToArray(), cutoff, width, height, Brushes.DeepSkyBlue);
+        AddLine(data.Select(sample => (sample.Time, sample.Gpu)).ToArray(), cutoff, width, height, Brushes.MediumSpringGreen);
+        HistoryCaption.Text = "CPU / GPU · последние 15 мин";
+    }
+
+    private void AddLine((DateTime Time, double Value)[] samples, DateTime cutoff, double width, double height, Brush brush)
+    {
+        var line = new Polyline { Stroke = brush, StrokeThickness = 1.6, Opacity = .9 };
+        double durationSeconds = 15 * 60;
+
+        foreach (var sample in samples)
+        {
+            if (!double.IsFinite(sample.Value))
+            {
+                if (line.Points.Count > 1)
+                    HistoryCanvas.Children.Add(line);
+                line = new Polyline { Stroke = brush, StrokeThickness = 1.6, Opacity = .9 };
+                continue;
+            }
+
+            double elapsed = (sample.Time - cutoff).TotalSeconds;
+            double x = Math.Clamp(elapsed / durationSeconds, 0, 1) * width;
+            double y = height - Math.Clamp(sample.Value, 0, 100) / 100 * height;
+            line.Points.Add(new Point(x, y));
+        }
+
+        if (line.Points.Count > 1)
+            HistoryCanvas.Children.Add(line);
+    }
     private bool IsGameRunning()
     {
         string[] names = { "cs2", "rdr2", "GTA5", "Cyberpunk2077", "witcher3", "VALORANT-Win64-Shipping", "FortniteClient-Win64-Shipping" };
