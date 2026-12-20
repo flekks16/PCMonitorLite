@@ -1,4 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
 using System.Threading.Channels;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace PCMonitorLite;
@@ -12,16 +17,52 @@ public sealed class HistoryStore : IAsyncDisposable
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.Wait
         });
+
     private string? _databasePath;
     private Task? _writerTask;
     private int _droppedSamples;
+    private int _disabled;
+
+    private string _statusMessage = "История: инициализация";
+
     public int DroppedSamples => Volatile.Read(ref _droppedSamples);
 
-    public async Task<IReadOnlyList<HistorySample>> InitializeAsync(CancellationToken cancellationToken = default)
+    public string StatusMessage
     {
-        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitorLite");
+        get
+        {
+            string message = Volatile.Read(ref _statusMessage);
+            int dropped = DroppedSamples;
+            return dropped > 0 ? $"{message} · потеряно измерений: {dropped}" : message;
+        }
+    }
+
+    public async Task<IReadOnlyList<HistorySample>> InitializeAsync(
+        CancellationToken cancellationToken = default)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await InitializeCoreAsync(cancellationToken);
+            }
+            catch (SqliteException ex) when (IsBusyOrLocked(ex) && attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * (attempt + 1)), cancellationToken);
+            }
+        }
+    }
+
+    private async Task<IReadOnlyList<HistorySample>> InitializeCoreAsync(
+        CancellationToken cancellationToken)
+    {
+        string directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PCMonitorLite");
+
         Directory.CreateDirectory(directory);
         _databasePath = Path.Combine(directory, "history.db");
+
         await using (var connection = await OpenConnectionAsync(cancellationToken))
         {
             await using var command = connection.CreateCommand();
@@ -35,11 +76,17 @@ public sealed class HistoryStore : IAsyncDisposable
                     GpuLoad REAL NULL,
                     SessionId TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS IX_HistorySamples_TimestampUtc ON HistorySamples(TimestampUtc);
+                CREATE INDEX IF NOT EXISTS IX_HistorySamples_TimestampUtc
+                    ON HistorySamples(TimestampUtc);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
+
+            // Remove expired rows at startup, not only after the first hour.
+            await CleanupAsync(connection, cancellationToken);
         }
+
         var samples = new List<HistorySample>();
+
         await using (var connection = await OpenConnectionAsync(cancellationToken))
         await using (var command = connection.CreateCommand())
         {
@@ -47,79 +94,165 @@ public sealed class HistoryStore : IAsyncDisposable
                 SELECT TimestampUtc, CpuLoad, GpuLoad, SessionId
                 FROM HistorySamples
                 WHERE TimestampUtc >= $cutoff
-                ORDER BY TimestampUtc ASC;
+                ORDER BY TimestampUtc ASC, Id ASC;
                 """;
-            command.Parameters.AddWithValue("$cutoff", DateTime.UtcNow.AddMinutes(-15).ToString("O"));
+            command.Parameters.AddWithValue(
+                "$cutoff",
+                DateTime.UtcNow.AddMinutes(-15).ToString("O"));
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (!DateTime.TryParse(reader.GetString(0), null,
-                        System.Globalization.DateTimeStyles.RoundtripKind, out var timestamp))
+                if (!DateTime.TryParse(
+                        reader.GetString(0),
+                        null,
+                        System.Globalization.DateTimeStyles.RoundtripKind,
+                        out var timestamp))
+                {
                     continue;
-                samples.Add(new HistorySample(timestamp.ToUniversalTime(),
+                }
+
+                samples.Add(new HistorySample(
+                    timestamp.ToUniversalTime(),
                     reader.IsDBNull(1) ? null : reader.GetDouble(1),
                     reader.IsDBNull(2) ? null : reader.GetDouble(2),
                     reader.GetString(3)));
             }
         }
+
         _writerTask = Task.Run(WriterLoopAsync);
+        SetStatus("История: сохранение включено");
         return samples;
     }
 
     public void Enqueue(HistorySample sample)
     {
-        if (!_channel.Writer.TryWrite(sample))
+        if (Volatile.Read(ref _disabled) != 0 || !_channel.Writer.TryWrite(sample))
             Interlocked.Increment(ref _droppedSamples);
+    }
+
+    public void Disable(string reason)
+    {
+        if (Interlocked.Exchange(ref _disabled, 1) != 0)
+            return;
+
+        _channel.Writer.TryComplete();
+
+        while (_channel.Reader.TryRead(out _))
+            Interlocked.Increment(ref _droppedSamples);
+
+        SetStatus(reason);
     }
 
     private async Task WriterLoopAsync()
     {
-        await using var connection = await OpenConnectionAsync(CancellationToken.None);
         var batch = new List<HistorySample>(16);
-        Task<bool>? waitForData = null;
-        DateTime lastCleanupUtc = DateTime.UtcNow;
-        while (true)
+
+        try
         {
-            waitForData ??= _channel.Reader.WaitToReadAsync().AsTask();
-            Task delay = Task.Delay(TimeSpan.FromSeconds(5));
-            Task completed = await Task.WhenAny(waitForData, delay);
-            if (completed == waitForData)
+            await using var connection = await OpenConnectionAsync(CancellationToken.None);
+            Task<bool>? waitForData = null;
+            DateTime lastCleanupUtc = DateTime.UtcNow;
+
+            while (true)
             {
-                bool canRead = await waitForData;
-                waitForData = null;
-                if (!canRead)
+                waitForData ??= _channel.Reader.WaitToReadAsync().AsTask();
+                Task delay = Task.Delay(TimeSpan.FromSeconds(5));
+                Task completed = await Task.WhenAny(waitForData, delay);
+
+                if (completed == waitForData)
                 {
-                    while (_channel.Reader.TryRead(out var remaining))
-                        batch.Add(remaining);
-                    if (batch.Count > 0)
-                        await WriteBatchAsync(connection, batch);
-                    break;
+                    bool canRead = await waitForData;
+                    waitForData = null;
+
+                    if (!canRead)
+                    {
+                        while (_channel.Reader.TryRead(out var remaining))
+                            batch.Add(remaining);
+
+                        if (batch.Count > 0)
+                            await WriteBatchWithRetryAsync(connection, batch);
+
+                        break;
+                    }
+
+                    while (batch.Count < 100 && _channel.Reader.TryRead(out var sample))
+                        batch.Add(sample);
                 }
-                while (batch.Count < 100 && _channel.Reader.TryRead(out var sample))
-                    batch.Add(sample);
-            }
-            else
-            {
-                while (batch.Count < 100 && _channel.Reader.TryRead(out var sample))
-                    batch.Add(sample);
-            }
-            if (batch.Count >= 5 || (batch.Count > 0 && completed == delay))
-            {
-                await WriteBatchAsync(connection, batch);
-                if ((DateTime.UtcNow - lastCleanupUtc).TotalHours >= 1)
+                else
                 {
-                    await CleanupAsync(connection);
-                    lastCleanupUtc = DateTime.UtcNow;
+                    while (batch.Count < 100 && _channel.Reader.TryRead(out var sample))
+                        batch.Add(sample);
+                }
+
+                if (batch.Count >= 5 || (batch.Count > 0 && completed == delay))
+                {
+                    await WriteBatchWithRetryAsync(connection, batch);
+
+                    if ((DateTime.UtcNow - lastCleanupUtc).TotalHours >= 1)
+                    {
+                        await CleanupWithRetryAsync(connection);
+                        lastCleanupUtc = DateTime.UtcNow;
+                    }
                 }
             }
+
+            await CleanupWithRetryAsync(connection);
+
+            await using var checkpoint = connection.CreateCommand();
+            checkpoint.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+            await checkpoint.ExecuteNonQueryAsync();
         }
-        await CleanupAsync(connection);
-        await using var checkpoint = connection.CreateCommand();
-        checkpoint.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
-        await checkpoint.ExecuteNonQueryAsync();
+        catch (Exception ex)
+        {
+            if (batch.Count > 0)
+                Interlocked.Add(ref _droppedSamples, batch.Count);
+
+            Disable("История отключена после ошибки SQLite: " + ex.Message);
+        }
     }
 
-    private static async Task WriteBatchAsync(SqliteConnection connection, List<HistorySample> batch)
+    private static async Task WriteBatchWithRetryAsync(
+        SqliteConnection connection,
+        List<HistorySample> batch)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await WriteBatchAsync(connection, batch);
+                return;
+            }
+            catch (SqliteException ex) when (IsBusyOrLocked(ex) && attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * (attempt + 1)));
+            }
+        }
+    }
+
+    private static async Task CleanupWithRetryAsync(SqliteConnection connection)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await CleanupAsync(connection, CancellationToken.None);
+                return;
+            }
+            catch (SqliteException ex) when (IsBusyOrLocked(ex) && attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * (attempt + 1)));
+            }
+        }
+    }
+
+    private static bool IsBusyOrLocked(SqliteException exception) =>
+        exception.SqliteErrorCode is 5 or 6; // SQLITE_BUSY / SQLITE_LOCKED
+
+    private static async Task WriteBatchAsync(
+        SqliteConnection connection,
+        List<HistorySample> batch)
     {
         await using var transaction = await connection.BeginTransactionAsync();
         await using var command = connection.CreateCommand();
@@ -128,10 +261,12 @@ public sealed class HistoryStore : IAsyncDisposable
             INSERT INTO HistorySamples (TimestampUtc, CpuLoad, GpuLoad, SessionId)
             VALUES ($timestamp, $cpu, $gpu, $session);
             """;
+
         var timestamp = command.Parameters.Add("$timestamp", SqliteType.Text);
         var cpu = command.Parameters.Add("$cpu", SqliteType.Real);
         var gpu = command.Parameters.Add("$gpu", SqliteType.Real);
         var session = command.Parameters.Add("$session", SqliteType.Text);
+
         foreach (var sample in batch)
         {
             timestamp.Value = sample.TimestampUtc.ToUniversalTime().ToString("O");
@@ -140,22 +275,28 @@ public sealed class HistoryStore : IAsyncDisposable
             session.Value = sample.SessionId;
             await command.ExecuteNonQueryAsync();
         }
+
         await transaction.CommitAsync();
         batch.Clear();
     }
 
-    private static async Task CleanupAsync(SqliteConnection connection)
+    private static async Task CleanupAsync(
+        SqliteConnection connection,
+        CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM HistorySamples WHERE TimestampUtc < $cutoff;";
-        command.Parameters.AddWithValue("$cutoff", DateTime.UtcNow.AddHours(-24).ToString("O"));
-        await command.ExecuteNonQueryAsync();
+        command.Parameters.AddWithValue(
+            "$cutoff",
+            DateTime.UtcNow.AddHours(-24).ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         if (_databasePath is null)
             throw new InvalidOperationException("History database has not been initialized.");
+
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = _databasePath,
@@ -163,16 +304,23 @@ public sealed class HistoryStore : IAsyncDisposable
             Cache = SqliteCacheMode.Shared,
             Pooling = true
         }.ToString());
+
         await connection.OpenAsync(cancellationToken);
+
         await using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
         await command.ExecuteNonQueryAsync(cancellationToken);
+
         return connection;
     }
+
+    private void SetStatus(string message) =>
+        Volatile.Write(ref _statusMessage, message);
 
     public async ValueTask DisposeAsync()
     {
         _channel.Writer.TryComplete();
+
         if (_writerTask is not null)
             await _writerTask;
     }
