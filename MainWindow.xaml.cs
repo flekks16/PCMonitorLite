@@ -80,7 +80,38 @@ public partial class MainWindow : Window
     private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
     private void DrawHistory() { HistoryCanvas.Children.Clear(); var data=_history.ToArray(); if(data.Length<2||HistoryCanvas.ActualWidth<10)return; double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight; AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue); AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen); HistoryCaption.Text=$"CPU / GPU · {data.Length}s"; }
     private void AddLine(double[] vals,double w,double h,Brush brush) { var pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9}; int start=Math.Max(0,vals.Length-900); for(int i=start;i<vals.Length;i++){if(!double.IsFinite(vals[i])){if(pts.Points.Count>1)HistoryCanvas.Children.Add(pts);pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};continue;}double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;double y=h-Math.Clamp(vals[i],0,100)/100*h;pts.Points.Add(new Point(x,y));}if(pts.Points.Count>1)HistoryCanvas.Children.Add(pts); }
-    private bool IsGameRunning() { string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"}; try{return Process.GetProcesses().Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}catch{return false;} }
+    private bool IsGameRunning()
+    {
+        string[] names = { "cs2", "rdr2", "GTA5", "Cyberpunk2077", "witcher3", "VALORANT-Win64-Shipping", "FortniteClient-Win64-Shipping" };
+        Process[] processes;
+        try { processes = Process.GetProcesses(); }
+        catch { return false; }
+
+        try
+        {
+            foreach (var process in processes)
+            {
+                try
+                {
+                    if (names.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch
+                {
+                    // The process may exit or become inaccessible during enumeration.
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                try { process.Dispose(); }
+                catch { /* Continue disposing the remaining process handles. */ }
+            }
+        }
+    }
     private void AutoStart_Changed(object s,RoutedEventArgs e) { if(_changing)return; try { using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true); if(key is null)return; if(AutoStartCheck.IsChecked==true) key.SetValue("PCMonitorLite",$"\"{Environment.ProcessPath}\""); else key.DeleteValue("PCMonitorLite",false); } catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;} }
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
