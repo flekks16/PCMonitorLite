@@ -434,7 +434,7 @@ public partial class MainWindow : Window
         IReadOnlyDictionary<IHardware, Exception> updateErrors, string name, SensorType type) =>
         adapter is not null && !updateErrors.ContainsKey(adapter) && sensors.Any(x =>
             ReferenceEquals(x.GpuAdapter, adapter) &&
-            !updateErrors.ContainsKey(x.Hardware) &&
+            IsSensorHardwareCurrent(x, updateErrors) &&
             x.Sensor.SensorType == type &&
             x.Sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
@@ -459,12 +459,12 @@ public partial class MainWindow : Window
         bool adapterUpdateFailed = updateErrors.ContainsKey(adapter);
         var valid = matches.FirstOrDefault(x =>
             !adapterUpdateFailed &&
-            !updateErrors.ContainsKey(x.Hardware) &&
+            IsSensorHardwareCurrent(x, updateErrors) &&
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value) && x.Sensor.Value.Value >= 0);
         if (valid is not null)
             return format(valid.Sensor.Value!.Value, valid.Sensor.SensorType);
 
-        if (adapterUpdateFailed || matches.Any(x => updateErrors.ContainsKey(x.Hardware)))
+        if (adapterUpdateFailed || matches.Any(x => !IsSensorHardwareCurrent(x, updateErrors)))
             return "ошибка обновления устройства";
         if (matches.Count == 0)
             return "датчик не предоставлен";
