@@ -38,7 +38,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _historyInitializationTask = InitializeHistoryAsync();
+        // Microsoft.Data.Sqlite performs synchronous work even through its async API; keep it off the UI thread.
+        _historyInitializationTask = Task.Run(InitializeHistoryAsync);
         try { _computer.Open(); StatusText.Text="Датчики и системная телеметрия запущены."; }
         catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
@@ -89,7 +90,7 @@ public partial class MainWindow : Window
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryRead?$"{used:0.0}G":"Н/Д",FmtMemorySensor(vramSensor));
             if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
             if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
-            StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика";
+            StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика · {_historyStore.StatusMessage}";
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
     private async void UpdateNetwork() { try { long rx=0,tx=0; foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) { if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue; var st=n.GetIPv4Statistics(); rx+=st.BytesReceived; tx+=st.BytesSent; } var now=DateTime.UtcNow; double sec=Math.Max((now-_lastNet).TotalSeconds,.1); if(_netPrimed) { NetDown.Text=$"↓ {Math.Max(0,rx-_lastRecv)/sec/1024:0} KB/s"; NetUp.Text=$"↑ {Math.Max(0,tx-_lastSent)/sec/1024:0} KB/s"; } _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true; if(!_pingPending && (now-_lastPing).TotalSeconds>=5) { _pingPending=true; _lastPing=now; try { using var ping=new Ping(); var reply=await ping.SendPingAsync("1.1.1.1",500); PingText.Text=reply.Status==IPStatus.Success?$"Ping {reply.RoundtripTime} ms":"Ping недоступен"; } catch { PingText.Text="Ping недоступен"; } finally { _pingPending=false; } } } catch { PingText.Text="Ping недоступен"; } }
@@ -165,8 +166,9 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _historyStore.Disable("История отключена; мониторинг продолжен без сохранения: " + ex.Message);
             await Dispatcher.InvokeAsync(() =>
-                StatusText.Text = "История недоступна; мониторинг продолжен без сохранения: " + ex.Message);
+                StatusText.Text = _historyStore.StatusMessage);
         }
     }
 
@@ -295,7 +297,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex) { StatusText.Text = "Ошибка сохранения истории при закрытии: " + ex.Message; }
             _shutdownComplete = true;
-            Dispatcher.BeginInvoke(new Action(Close));
+            _ = Dispatcher.BeginInvoke(new Action(Close));
             return;
         }
         var h = new WindowInteropHelper(this).Handle;
