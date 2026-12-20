@@ -107,15 +107,22 @@ public partial class MainWindow : Window
             var vramTotalSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
             float? gpuP=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Power,"GPU Power","GPU Package")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Power,"GPU Power","GPU Package");
             // Intel integrated graphics is a separate adapter. Its shared-memory usage is not reported as dedicated VRAM here.
-            float? intelGpuT=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Temperature);
-            float? intelGpuL=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Load);
-            float? intelGpuF=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Clock);
+            // Prefer the 3D engine for the headline load; do not accidentally report a video/copy engine as total GPU load.
+            float? intelGpuL=FindNamed(sensors,HardwareType.GpuIntel,SensorType.Load,"D3D 3D")
+                ?? FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Load);
+            float? intelGpuP=FindNamed(sensors,HardwareType.GpuIntel,SensorType.Power,"GPU Power");
+            var intelSharedUsed=FindSensor(sensors,HardwareType.GpuIntel,SensorType.SmallData,"D3D Shared Memory Used")
+                ?? FindSensor(sensors,HardwareType.GpuIntel,SensorType.Data,"D3D Shared Memory Used");
+            var intelSharedTotal=FindSensor(sensors,HardwareType.GpuIntel,SensorType.SmallData,"D3D Shared Memory Total")
+                ?? FindSensor(sensors,HardwareType.GpuIntel,SensorType.Data,"D3D Shared Memory Total");
             float? diskT=FindFirstValid(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
-            IntelGpuTemp.Text=FmtTemp(intelGpuT);
-            IntelGpuDetails.Text=$"Загрузка {Fmt(intelGpuL)} · Частота {FmtClock(intelGpuF)}";
+            IntelGpuLoad.Text=Fmt(intelGpuL);
+            IntelGpuDetails.Text=$"Мощность {FmtPowerPrecise(intelGpuP)} · Shared {FmtMemorySensor(intelSharedUsed)} / {FmtMemorySensor(intelSharedTotal)}"
+                + $"\nТемпература: {GetSensorAvailability(sensors,HardwareType.GpuIntel,SensorType.Temperature)}"
+                + $" · Частота: {GetSensorAvailability(sensors,HardwareType.GpuIntel,SensorType.Clock)}";
             VramUsed.Text=FmtMemorySensor(vramSensor); VramDetails.Text=vramTotalSensor is not null?$"из {FmtMemorySensor(vramTotalSensor)}": "Датчик видеопамяти";
             RamUsed.Text=memoryRead?$"{used:0.0} / {total:0.0} GiB":"Н/Д"; RamPercent.Text=memoryRead?$"Использование {used/Math.Max(total,1)*100:0}%":"Память недоступна";
             DiskTemp.Text=FmtTemp(diskT); var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed); DiskInfo.Text=drive is null?"Заполнение диска Н/Д":$"{drive.Name} · свободно {drive.AvailableFreeSpace/1073741824d:0} GiB из {drive.TotalSize/1073741824d:0} GiB";
@@ -337,8 +344,18 @@ public partial class MainWindow : Window
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
         return match.Sensor?.Value;
     }
+    private static string GetSensorAvailability(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType)
+    {
+        var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType).Sensor;
+        if (match is null) return "датчик не предоставлен";
+        if (!match.Value.HasValue || !float.IsFinite(match.Value.Value)) return "нет данных";
+        return sensorType == SensorType.Temperature ? $"{match.Value:0} °C"
+            : sensorType == SensorType.Clock ? $"{match.Value/1000:0.00} GHz" : $"{match.Value:0.##}";
+    }
     private static ISensor? FindSensor(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string name)=>s.FirstOrDefault(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).Sensor;
     private static string FmtMemorySensor(ISensor? sensor){if(sensor?.Value is not float value||!float.IsFinite(value)||value<0)return "Н/Д";return sensor.SensorType==SensorType.SmallData?$"{value:0} MB":$"{value:0.00} GB";}
+    private static string FmtPowerPrecise(float? value) => value.HasValue && float.IsFinite(value.Value)
+        ? $"{value.Value:0.00} W" : "Н/Д";
     private static string Fmt(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0.0} W":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
     {
