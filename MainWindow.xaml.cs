@@ -50,6 +50,46 @@ public partial class MainWindow : Window
     private IntPtr WndProc(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp,ref bool handled) { if(msg==WmHotkey && wp.ToInt32()==HotkeyId) { ToggleOverlay(); handled=true; } return IntPtr.Zero; }
     private void RefreshButton_Click(object s,RoutedEventArgs e)=>UpdateReadings();
     private void OverlayButton_Click(object s,RoutedEventArgs e)=>ToggleOverlay();
+
+    private void SensorDiagnosticsButton_Click(object s, RoutedEventArgs e)
+    {
+        try
+        {
+            _computer.Accept(new UpdateVisitor());
+            var lines = new List<string>
+            {
+                "PC Monitor Lite — sensor diagnostics",
+                $"Created UTC: {DateTime.UtcNow:O}",
+                $"Machine: {Environment.MachineName}",
+                $"OS: {Environment.OSVersion}",
+                $"Processor count: {Environment.ProcessorCount}",
+                "",
+                "Format: Hardware path | Hardware type | Sensor type | Sensor name | Identifier | Value | Min | Max",
+                ""
+            };
+
+            foreach (var item in EnumerateSensorsDetailed(_computer.Hardware))
+            {
+                string value = item.Sensor.Value?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "NULL";
+                string min = item.Sensor.Min?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "NULL";
+                string max = item.Sensor.Max?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "NULL";
+                lines.Add($"{item.HardwarePath} | {item.Type} | {item.Sensor.SensorType} | {item.Sensor.Name} | {item.Sensor.Identifier} | {value} | {min} | {max}");
+            }
+
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitorLite");
+            Directory.CreateDirectory(folder);
+            string path = Path.Combine(folder, $"sensor-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            File.WriteAllLines(path, lines);
+            StatusText.Text = $"Диагностика датчиков сохранена: {path}";
+            MessageBox.Show($"Отчёт со списком датчиков сохранён. Пришлите этот файл для анализа:\n{path}",
+                "PC Monitor Lite", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Не удалось создать отчёт датчиков: " + ex.Message;
+            MessageBox.Show(StatusText.Text, "PC Monitor Lite", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
     private void ToggleOverlay() { if(_overlay?.IsVisible==true) { _overlay.Hide(); OverlayButton.Content="Оверлей · F10"; return; } if(_overlay is null) { _overlay=new OverlayWindow(); _overlay.Closed+=(_,_)=>{_overlay=null;OverlayButton.Content="Оверлей · F10";}; } _overlay.SetOpacity(OpacitySlider.Value/100d); _overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); _overlay.Show(); OverlayButton.Content="Скрыть · F10"; }
 
     private void UpdateReadings()
@@ -260,6 +300,19 @@ public partial class MainWindow : Window
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list){foreach(var hw in list){foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware))yield return sub;}}
+
+    private static IEnumerable<(string HardwarePath, HardwareType Type, ISensor Sensor)> EnumerateSensorsDetailed(
+        IEnumerable<IHardware> hardware, string parentPath = "")
+    {
+        foreach (var item in hardware)
+        {
+            string path = string.IsNullOrEmpty(parentPath) ? item.Name : $"{parentPath} / {item.Name}";
+            foreach (var sensor in item.Sensors)
+                yield return (path, item.HardwareType, sensor);
+            foreach (var child in EnumerateSensorsDetailed(item.SubHardware, path))
+                yield return child;
+        }
+    }
     private static float? FindNamed(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType,params string[] names)
     {
         foreach (var name in names)
