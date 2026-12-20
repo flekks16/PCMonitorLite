@@ -121,8 +121,9 @@ public sealed class HistoryStore : IAsyncDisposable
             }
         }
 
-        _writerTask = Task.Run(WriterLoopAsync);
+        // Publish the ready state before the writer can fail and publish an error.
         SetStatus("История: сохранение включено");
+        _writerTask = Task.Run(WriterLoopAsync);
         return samples;
     }
 
@@ -137,11 +138,9 @@ public sealed class HistoryStore : IAsyncDisposable
         if (Interlocked.Exchange(ref _disabled, 1) != 0)
             return;
 
+        // The writer loop is the only reader while it is running.
+        // If initialization never started the writer, DisposeAsync drains the queue.
         _channel.Writer.TryComplete();
-
-        while (_channel.Reader.TryRead(out _))
-            Interlocked.Increment(ref _droppedSamples);
-
         SetStatus(reason);
     }
 
@@ -171,8 +170,16 @@ public sealed class HistoryStore : IAsyncDisposable
                         while (_channel.Reader.TryRead(out var remaining))
                             batch.Add(remaining);
 
-                        if (batch.Count > 0)
+                        if (Volatile.Read(ref _disabled) != 0)
+                        {
+                            if (batch.Count > 0)
+                                Interlocked.Add(ref _droppedSamples, batch.Count);
+                            batch.Clear();
+                        }
+                        else if (batch.Count > 0)
+                        {
                             await WriteBatchWithRetryAsync(connection, batch);
+                        }
 
                         break;
                     }
@@ -187,14 +194,14 @@ public sealed class HistoryStore : IAsyncDisposable
                 }
 
                 if (batch.Count >= 5 || (batch.Count > 0 && completed == delay))
-                {
                     await WriteBatchWithRetryAsync(connection, batch);
 
-                    if ((DateTime.UtcNow - lastCleanupUtc).TotalHours >= 1)
-                    {
-                        await CleanupWithRetryAsync(connection);
-                        lastCleanupUtc = DateTime.UtcNow;
-                    }
+                // Run retention cleanup on the writer's timed loop, even when no samples arrive.
+                // This keeps cleanup independent from successful batch writes.
+                if ((DateTime.UtcNow - lastCleanupUtc).TotalMinutes >= 1)
+                {
+                    await CleanupWithRetryAsync(connection);
+                    lastCleanupUtc = DateTime.UtcNow;
                 }
             }
 
@@ -207,9 +214,16 @@ public sealed class HistoryStore : IAsyncDisposable
         catch (Exception ex)
         {
             if (batch.Count > 0)
+            {
                 Interlocked.Add(ref _droppedSamples, batch.Count);
+                batch.Clear();
+            }
 
             Disable("История отключена после ошибки SQLite: " + ex.Message);
+
+            // This method runs on the sole reader thread, so it owns final queue draining.
+            while (_channel.Reader.TryRead(out _))
+                Interlocked.Increment(ref _droppedSamples);
         }
     }
 
@@ -305,13 +319,21 @@ public sealed class HistoryStore : IAsyncDisposable
             Pooling = true
         }.ToString());
 
-        await connection.OpenAsync(cancellationToken);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
-        await command.ExecuteNonQueryAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
 
-        return connection;
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private void SetStatus(string message) =>
@@ -322,6 +344,14 @@ public sealed class HistoryStore : IAsyncDisposable
         _channel.Writer.TryComplete();
 
         if (_writerTask is not null)
+        {
             await _writerTask;
+        }
+        else
+        {
+            // Initialization failed before the writer was created; no other reader exists.
+            while (_channel.Reader.TryRead(out _))
+                Interlocked.Increment(ref _droppedSamples);
+        }
     }
 }
