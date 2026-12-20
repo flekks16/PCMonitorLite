@@ -76,9 +76,9 @@ public partial class MainWindow : Window
                 lines.Add($"{item.HardwarePath} | {item.Type} | {item.Sensor.SensorType} | {item.Sensor.Name} | {item.Sensor.Identifier} | {value} | {min} | {max}");
             }
 
-            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitorLite");
+            string folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitorLite");
             Directory.CreateDirectory(folder);
-            string path = Path.Combine(folder, $"sensor-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            string path = System.IO.Path.Combine(folder, $"sensor-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
             File.WriteAllLines(path, lines);
             StatusText.Text = $"Диагностика датчиков сохранена: {path}";
             MessageBox.Show($"Отчёт со списком датчиков сохранён. Пришлите этот файл для анализа:\n{path}",
