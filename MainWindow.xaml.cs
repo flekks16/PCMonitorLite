@@ -151,11 +151,16 @@ public partial class MainWindow : Window
         try
         {
             var restored = await _historyStore.InitializeAsync();
-            foreach (var sample in restored)
-                _history.Enqueue(sample);
-            while (_history.Count > 0 && _history.Peek().TimestampUtc < DateTime.UtcNow.AddMinutes(-15))
-                _history.Dequeue();
-            await Dispatcher.InvokeAsync(DrawHistory);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                var currentSamples = _history.ToArray();
+                _history.Clear();
+                foreach (var sample in restored.Concat(currentSamples).OrderBy(sample => sample.TimestampUtc))
+                    _history.Enqueue(sample);
+                while (_history.Count > 0 && _history.Peek().TimestampUtc < DateTime.UtcNow.AddMinutes(-15))
+                    _history.Dequeue();
+                DrawHistory();
+            });
         }
         catch (Exception ex)
         {
