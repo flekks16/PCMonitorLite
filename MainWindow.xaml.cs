@@ -55,7 +55,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            _computer.Accept(new UpdateVisitor());
+            var updater = new UpdateVisitor();
+            _computer.Accept(updater);
             var lines = new List<string>
             {
                 "PC Monitor Lite — sensor diagnostics",
@@ -76,6 +77,9 @@ public partial class MainWindow : Window
                 lines.Add($"{item.HardwarePath} | {item.Type} | {item.Sensor.SensorType} | {item.Sensor.Name} | {item.Sensor.Identifier} | {value} | {min} | {max}");
             }
 
+            foreach (var error in updater.UpdateErrors)
+                lines.Add($"UPDATE ERROR | {error.Key.HardwareType} | {error.Key.Name} | {error.Value.GetType().Name}: {error.Value.Message}");
+
             string folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitorLite");
             Directory.CreateDirectory(folder);
             string path = System.IO.Path.Combine(folder, $"sensor-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
@@ -95,7 +99,9 @@ public partial class MainWindow : Window
     private void UpdateReadings()
     {
         try {
-            _computer.Accept(new UpdateVisitor()); var sensors=EnumerateSensors(_computer.Hardware).ToList();
+            var updater = new UpdateVisitor();
+            _computer.Accept(updater);
+            var sensors=EnumerateSensors(_computer.Hardware).ToList();
             float? cpuT=FindNamed(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package","Core Max","CPU Core #1");
             float? cpuL=FindNamed(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
             float? cpuF=FindNamed(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1","Core #1");
@@ -106,23 +112,29 @@ public partial class MainWindow : Window
             var vramSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Used")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Used");
             var vramTotalSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
             float? gpuP=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Power,"GPU Power","GPU Package")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Power,"GPU Power","GPU Package");
-            // Intel integrated graphics is a separate adapter. Its shared-memory usage is not reported as dedicated VRAM here.
-            // Prefer the 3D engine for the headline load; do not accidentally report a video/copy engine as total GPU load.
-            float? intelGpuL=FindNamed(sensors,HardwareType.GpuIntel,SensorType.Load,"D3D 3D")
-                ?? FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Load);
-            float? intelGpuP=FindNamed(sensors,HardwareType.GpuIntel,SensorType.Power,"GPU Power");
-            var intelSharedUsed=FindSensor(sensors,HardwareType.GpuIntel,SensorType.SmallData,"D3D Shared Memory Used")
-                ?? FindSensor(sensors,HardwareType.GpuIntel,SensorType.Data,"D3D Shared Memory Used");
-            var intelSharedTotal=FindSensor(sensors,HardwareType.GpuIntel,SensorType.SmallData,"D3D Shared Memory Total")
-                ?? FindSensor(sensors,HardwareType.GpuIntel,SensorType.Data,"D3D Shared Memory Total");
+            // Keep every Intel metric scoped to one adapter. Shared memory is not dedicated VRAM or total system RAM.
+            // Never substitute Video Decode, Copy, or Video Processing for the D3D 3D engine.
+            IHardware? intelAdapter = SelectIntelGpuAdapter(sensors);
+            string intelLoadStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                "D3D 3D", FmtLoad, SensorType.Load);
+            string intelPowerStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                "GPU Power", FmtPowerPrecise, SensorType.Power);
+            string intelSharedUsedStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                "D3D Shared Memory Used", FmtMemoryValue, SensorType.SmallData, SensorType.Data);
+            string intelSharedBudgetStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                "D3D Shared Memory Total", FmtMemoryValue, SensorType.SmallData, SensorType.Data);
+            string intelTemperatureStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                null, FmtTemperature, SensorType.Temperature);
+            string intelClockStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+                null, FmtClockValue, SensorType.Clock);
             float? diskT=FindFirstValid(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
-            IntelGpuLoad.Text=Fmt(intelGpuL);
-            IntelGpuDetails.Text=$"Мощность {FmtPowerPrecise(intelGpuP)} · Shared {FmtMemorySensor(intelSharedUsed)} / {FmtMemorySensor(intelSharedTotal)}"
-                + $"\nТемпература: {GetSensorAvailability(sensors,HardwareType.GpuIntel,SensorType.Temperature)}"
-                + $" · Частота: {GetSensorAvailability(sensors,HardwareType.GpuIntel,SensorType.Clock)}";
+            IntelGpuLoad.Text = IsIntelSensorValueAvailable(sensors, intelAdapter, "D3D 3D", SensorType.Load) ? intelLoadStatus : "Н/Д";
+            IntelGpuDetails.Text = $"Адаптер: {intelAdapter?.Name ?? "не найден"} · 3D Load: {intelLoadStatus}"
+                + $"\nМощность: {intelPowerStatus} · Shared Memory Used: {intelSharedUsedStatus} / Budget: {intelSharedBudgetStatus}"
+                + $"\nТемпература: {intelTemperatureStatus} · Частота: {intelClockStatus}";
             VramUsed.Text=FmtMemorySensor(vramSensor); VramDetails.Text=vramTotalSensor is not null?$"из {FmtMemorySensor(vramTotalSensor)}": "Датчик видеопамяти";
             RamUsed.Text=memoryRead?$"{used:0.0} / {total:0.0} GiB":"Н/Д"; RamPercent.Text=memoryRead?$"Использование {used/Math.Max(total,1)*100:0}%":"Память недоступна";
             DiskTemp.Text=FmtTemp(diskT); var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed); DiskInfo.Text=drive is null?"Заполнение диска Н/Д":$"{drive.Name} · свободно {drive.AvailableFreeSpace/1073741824d:0} GiB из {drive.TotalSize/1073741824d:0} GiB";
@@ -312,7 +324,21 @@ public partial class MainWindow : Window
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
-    private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list){foreach(var hw in list){foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware))yield return sub;}}
+    private static IEnumerable<SensorEntry> EnumerateSensors(IEnumerable<IHardware> list, IHardware? gpuAdapter = null, string parentPath = "")
+    {
+        foreach (var hw in list)
+        {
+            string path = string.IsNullOrEmpty(parentPath) ? hw.Name : $"{parentPath} / {hw.Name}";
+            IHardware? adapter = gpuAdapter ?? (IsGpuHardware(hw.HardwareType) ? hw : null);
+            foreach (var sensor in hw.Sensors)
+                yield return new SensorEntry(hw.HardwareType, sensor, adapter, path);
+            foreach (var child in EnumerateSensors(hw.SubHardware, adapter, path))
+                yield return child;
+        }
+    }
+
+    private static bool IsGpuHardware(HardwareType type) =>
+        type is HardwareType.GpuIntel or HardwareType.GpuNvidia or HardwareType.GpuAmd;
 
     private static IEnumerable<(string HardwarePath, HardwareType Type, ISensor Sensor)> EnumerateSensorsDetailed(
         IEnumerable<IHardware> hardware, string parentPath = "")
@@ -326,36 +352,92 @@ public partial class MainWindow : Window
                 yield return child;
         }
     }
-    private static float? FindNamed(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType,params string[] names)
+    private static float? FindNamed(List<SensorEntry> sensors,HardwareType type,SensorType sensorType,params string[] names)
     {
         foreach (var name in names)
         {
             var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType &&
                 x.Sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
                 x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
-            if (match.Sensor is not null)
+            if (match is not null)
                 return match.Sensor.Value;
         }
         return null;
     }
-    private static float? FindFirstValid(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType)
+    private static float? FindFirstValid(List<SensorEntry> sensors,HardwareType type,SensorType sensorType)
     {
         var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType &&
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
-        return match.Sensor?.Value;
+        return match?.Sensor.Value;
     }
-    private static string GetSensorAvailability(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType)
+    private static ISensor? FindSensor(List<SensorEntry> sensors,HardwareType type,SensorType sensorType,string name) =>
+        sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType &&
+            x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase) &&
+            x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value) && x.Sensor.Value.Value >= 0)?.Sensor;
+
+    private static IHardware? SelectIntelGpuAdapter(List<SensorEntry> sensors)
     {
-        var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType).Sensor;
-        if (match is null) return "датчик не предоставлен";
-        if (!match.Value.HasValue || !float.IsFinite(match.Value.Value)) return "нет данных";
-        return sensorType == SensorType.Temperature ? $"{match.Value:0} °C"
-            : sensorType == SensorType.Clock ? $"{match.Value/1000:0.00} GHz" : $"{match.Value:0.##}";
+        var adapters = sensors.Where(x => x.GpuAdapter?.HardwareType == HardwareType.GpuIntel)
+            .Select(x => x.GpuAdapter!)
+            .Distinct(ReferenceEqualityComparer.Instance)
+            .ToList();
+
+        return adapters.FirstOrDefault(adapter => sensors.Any(x =>
+            ReferenceEquals(x.GpuAdapter, adapter) &&
+            x.Sensor.SensorType == SensorType.Load &&
+            x.Sensor.Name.Equals("D3D 3D", StringComparison.OrdinalIgnoreCase)))
+            ?? adapters.FirstOrDefault();
     }
-    private static ISensor? FindSensor(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string name)=>s.FirstOrDefault(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).Sensor;
-    private static string FmtMemorySensor(ISensor? sensor){if(sensor?.Value is not float value||!float.IsFinite(value)||value<0)return "Н/Д";return sensor.SensorType==SensorType.SmallData?$"{value:0} MB":$"{value:0.00} GB";}
-    private static string FmtPowerPrecise(float? value) => value.HasValue && float.IsFinite(value.Value)
-        ? $"{value.Value:0.00} W" : "Н/Д";
+
+    private static bool IsIntelSensorValueAvailable(
+        List<SensorEntry> sensors, IHardware? adapter, string name, SensorType type) =>
+        adapter is not null && sensors.Any(x =>
+            ReferenceEquals(x.GpuAdapter, adapter) &&
+            x.Sensor.SensorType == type &&
+            x.Sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
+
+    private static string GetSensorStatus(
+        List<SensorEntry> sensors,
+        IHardware? adapter,
+        IReadOnlyDictionary<IHardware, Exception> updateErrors,
+        string? sensorName,
+        Func<float, SensorType, string> format,
+        params SensorType[] sensorTypes)
+    {
+        if (adapter is null)
+            return "адаптер не найден";
+
+        var matches = sensors.Where(x =>
+            ReferenceEquals(x.GpuAdapter, adapter) &&
+            sensorTypes.Contains(x.Sensor.SensorType) &&
+            (sensorName is null || x.Sensor.Name.Equals(sensorName, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var valid = matches.FirstOrDefault(x =>
+            x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value) && x.Sensor.Value.Value >= 0);
+        if (valid is not null)
+            return format(valid.Sensor.Value!.Value, valid.Sensor.SensorType);
+
+        if (updateErrors.ContainsKey(adapter))
+            return "ошибка обновления устройства";
+        if (matches.Count == 0)
+            return "датчик не предоставлен";
+        return "нет текущих данных";
+    }
+
+    private static string FmtLoad(float value, SensorType type) => $"{value:0}%";
+    private static string FmtTemperature(float value, SensorType type) => $"{value:0} °C";
+    private static string FmtClockValue(float value, SensorType type) => $"{value / 1000:0.00} GHz";
+    private static string FmtPowerPrecise(float value, SensorType type) => $"{value:0.00} W";
+    private static string FmtMemoryValue(float value, SensorType type) =>
+        type == SensorType.SmallData ? $"{value:0.0} MB" : $"{value:0.00} GB";
+    private static string FmtMemorySensor(ISensor? sensor)
+    {
+        if (sensor?.Value is not float value || !float.IsFinite(value) || value < 0)
+            return "Н/Д";
+        return sensor.SensorType == SensorType.SmallData ? $"{value:0} MB" : $"{value:0.00} GB";
+    }
     private static string Fmt(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0.0} W":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
     {
@@ -383,6 +465,39 @@ public partial class MainWindow : Window
         _overlay?.Close();
         base.OnClosing(e);
     }
+    private sealed record SensorEntry(HardwareType Type, ISensor Sensor, IHardware? GpuAdapter, string HardwarePath);
     private sealed record ProcRow(string Name,string Cpu);
 }
-internal sealed class UpdateVisitor:IVisitor { public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){h.Update();foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
+internal sealed class UpdateVisitor : IVisitor
+{
+    public Dictionary<IHardware, Exception> UpdateErrors { get; } = new(ReferenceEqualityComparer.Instance);
+    public Dictionary<IHardware, Exception> GpuUpdateErrors { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public void VisitComputer(IComputer computer)
+    {
+        foreach (var hardware in computer.Hardware)
+            UpdateHardwareTree(hardware, null);
+    }
+
+    public void VisitHardware(IHardware hardware) => UpdateHardwareTree(hardware, null);
+    public void VisitSensor(ISensor sensor) { }
+    public void VisitParameter(IParameter parameter) { }
+
+    private void UpdateHardwareTree(IHardware hardware, IHardware? gpuAdapter)
+    {
+        IHardware? currentAdapter = gpuAdapter ?? (hardware.HardwareType is HardwareType.GpuIntel or HardwareType.GpuNvidia or HardwareType.GpuAmd ? hardware : null);
+        try
+        {
+            hardware.Update();
+        }
+        catch (Exception ex)
+        {
+            UpdateErrors[hardware] = ex;
+            if (currentAdapter is not null)
+                GpuUpdateErrors[currentAdapter] = ex;
+        }
+
+        foreach (var child in hardware.SubHardware)
+            UpdateHardwareTree(child, currentAdapter);
+    }
+}
