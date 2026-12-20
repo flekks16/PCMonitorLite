@@ -117,15 +117,15 @@ public partial class MainWindow : Window
             IHardware? intelAdapter = SelectIntelGpuAdapter(sensors);
             string intelLoadStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 "D3D 3D", FmtLoad, SensorType.Load);
-            string intelPowerStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelPowerStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 "GPU Power", FmtPowerPrecise, SensorType.Power);
-            string intelSharedUsedStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelSharedUsedStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 "D3D Shared Memory Used", FmtMemoryValue, SensorType.SmallData, SensorType.Data);
-            string intelSharedBudgetStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelSharedBudgetStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 "D3D Shared Memory Total", FmtMemoryValue, SensorType.SmallData, SensorType.Data);
-            string intelTemperatureStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelTemperatureStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 null, FmtTemperature, SensorType.Temperature);
-            string intelClockStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelClockStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 null, FmtClockValue, SensorType.Clock);
             float? diskT=FindFirstValid(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
