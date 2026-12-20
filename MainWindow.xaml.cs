@@ -115,7 +115,7 @@ public partial class MainWindow : Window
             // Keep every Intel metric scoped to one adapter. Shared memory is not dedicated VRAM or total system RAM.
             // Never substitute Video Decode, Copy, or Video Processing for the D3D 3D engine.
             IHardware? intelAdapter = SelectIntelGpuAdapter(sensors);
-            string intelLoadStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
+            string intelLoadStatus = GetSensorStatus(sensors, intelAdapter, updater.UpdateErrors,
                 "D3D 3D", FmtLoad, SensorType.Load);
             string intelPowerStatus = GetSensorStatus(sensors, intelAdapter, updater.GpuUpdateErrors,
                 "GPU Power", FmtPowerPrecise, SensorType.Power);
@@ -131,7 +131,7 @@ public partial class MainWindow : Window
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
-            IntelGpuLoad.Text = IsIntelSensorValueAvailable(sensors, intelAdapter, "D3D 3D", SensorType.Load) ? intelLoadStatus : "Н/Д";
+            IntelGpuLoad.Text = IsIntelSensorValueAvailable(sensors, intelAdapter, updater.UpdateErrors, "D3D 3D", SensorType.Load) ? intelLoadStatus : "Н/Д";
             IntelGpuDetails.Text = $"Адаптер: {intelAdapter?.Name ?? "не найден"} · 3D Load: {intelLoadStatus}"
                 + $"\nМощность: {intelPowerStatus} · Shared Memory Used: {intelSharedUsedStatus} / Budget: {intelSharedBudgetStatus}"
                 + $"\nТемпература: {intelTemperatureStatus} · Частота: {intelClockStatus}";
@@ -331,7 +331,7 @@ public partial class MainWindow : Window
             string path = string.IsNullOrEmpty(parentPath) ? hw.Name : $"{parentPath} / {hw.Name}";
             IHardware? adapter = gpuAdapter ?? (IsGpuHardware(hw.HardwareType) ? hw : null);
             foreach (var sensor in hw.Sensors)
-                yield return new SensorEntry(hw.HardwareType, sensor, adapter, path);
+                yield return new SensorEntry(hw, hw.HardwareType, sensor, adapter, path);
             foreach (var child in EnumerateSensors(hw.SubHardware, adapter, path))
                 yield return child;
         }
@@ -390,9 +390,11 @@ public partial class MainWindow : Window
     }
 
     private static bool IsIntelSensorValueAvailable(
-        List<SensorEntry> sensors, IHardware? adapter, string name, SensorType type) =>
-        adapter is not null && sensors.Any(x =>
+        List<SensorEntry> sensors, IHardware? adapter,
+        IReadOnlyDictionary<IHardware, Exception> updateErrors, string name, SensorType type) =>
+        adapter is not null && !updateErrors.ContainsKey(adapter) && sensors.Any(x =>
             ReferenceEquals(x.GpuAdapter, adapter) &&
+            !updateErrors.ContainsKey(x.Hardware) &&
             x.Sensor.SensorType == type &&
             x.Sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
@@ -414,12 +416,15 @@ public partial class MainWindow : Window
             (sensorName is null || x.Sensor.Name.Equals(sensorName, StringComparison.OrdinalIgnoreCase)))
             .ToList();
 
+        bool adapterUpdateFailed = updateErrors.ContainsKey(adapter);
         var valid = matches.FirstOrDefault(x =>
+            !adapterUpdateFailed &&
+            !updateErrors.ContainsKey(x.Hardware) &&
             x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value) && x.Sensor.Value.Value >= 0);
         if (valid is not null)
             return format(valid.Sensor.Value!.Value, valid.Sensor.SensorType);
 
-        if (updateErrors.ContainsKey(adapter))
+        if (adapterUpdateFailed || matches.Any(x => updateErrors.ContainsKey(x.Hardware)))
             return "ошибка обновления устройства";
         if (matches.Count == 0)
             return "датчик не предоставлен";
@@ -465,13 +470,12 @@ public partial class MainWindow : Window
         _overlay?.Close();
         base.OnClosing(e);
     }
-    private sealed record SensorEntry(HardwareType Type, ISensor Sensor, IHardware? GpuAdapter, string HardwarePath);
+    private sealed record SensorEntry(IHardware Hardware, HardwareType Type, ISensor Sensor, IHardware? GpuAdapter, string HardwarePath);
     private sealed record ProcRow(string Name,string Cpu);
 }
 internal sealed class UpdateVisitor : IVisitor
 {
     public Dictionary<IHardware, Exception> UpdateErrors { get; } = new(ReferenceEqualityComparer.Instance);
-    public Dictionary<IHardware, Exception> GpuUpdateErrors { get; } = new(ReferenceEqualityComparer.Instance);
 
     public void VisitComputer(IComputer computer)
     {
@@ -493,8 +497,6 @@ internal sealed class UpdateVisitor : IVisitor
         catch (Exception ex)
         {
             UpdateErrors[hardware] = ex;
-            if (currentAdapter is not null)
-                GpuUpdateErrors[currentAdapter] = ex;
         }
 
         foreach (var child in hardware.SubHardware)
