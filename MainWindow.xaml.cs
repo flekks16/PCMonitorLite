@@ -337,15 +337,20 @@ public partial class MainWindow : Window
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
-    private static IEnumerable<SensorEntry> EnumerateSensors(IEnumerable<IHardware> list, IHardware? gpuAdapter = null, string parentPath = "")
+    private static IEnumerable<SensorEntry> EnumerateSensors(
+        IEnumerable<IHardware> list, IHardware? gpuAdapter = null, string parentPath = "",
+        IReadOnlyList<IHardware>? hardwareChain = null)
     {
         foreach (var hw in list)
         {
             string path = string.IsNullOrEmpty(parentPath) ? hw.Name : $"{parentPath} / {hw.Name}";
             IHardware? adapter = gpuAdapter ?? (IsGpuHardware(hw.HardwareType) ? hw : null);
+            var currentChain = hardwareChain is null
+                ? new[] { hw }
+                : hardwareChain.Append(hw).ToArray();
             foreach (var sensor in hw.Sensors)
-                yield return new SensorEntry(hw, hw.HardwareType, sensor, adapter, path);
-            foreach (var child in EnumerateSensors(hw.SubHardware, adapter, path))
+                yield return new SensorEntry(hw, hw.HardwareType, sensor, adapter, path, currentChain);
+            foreach (var child in EnumerateSensors(hw.SubHardware, adapter, path, currentChain))
                 yield return child;
         }
     }
@@ -367,8 +372,7 @@ public partial class MainWindow : Window
     }
     private static bool IsSensorHardwareCurrent(
         SensorEntry entry, IReadOnlyDictionary<IHardware, Exception> updateErrors) =>
-        !updateErrors.ContainsKey(entry.Hardware) &&
-        (entry.GpuAdapter is null || !updateErrors.ContainsKey(entry.GpuAdapter));
+        entry.HardwareChain.All(hardware => !updateErrors.ContainsKey(hardware));
 
     private static bool HasUpdateError(
         IReadOnlyDictionary<IHardware, Exception> updateErrors, params HardwareType[] types) =>
@@ -506,7 +510,9 @@ public partial class MainWindow : Window
         _overlay?.Close();
         base.OnClosing(e);
     }
-    private sealed record SensorEntry(IHardware Hardware, HardwareType Type, ISensor Sensor, IHardware? GpuAdapter, string HardwarePath);
+    private sealed record SensorEntry(
+        IHardware Hardware, HardwareType Type, ISensor Sensor, IHardware? GpuAdapter,
+        string HardwarePath, IReadOnlyList<IHardware> HardwareChain);
     private sealed record ProcRow(string Name,string Cpu);
 }
 internal sealed class UpdateVisitor : IVisitor
