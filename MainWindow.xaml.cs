@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Net;
@@ -19,7 +20,11 @@ public partial class MainWindow : Window
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
-    private readonly Queue<(DateTime Time,double Cpu,double Gpu)> _history = new();
+    private readonly Queue<HistorySample> _history = new();
+    private readonly HistoryStore _historyStore = new();
+    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+    private bool _shutdownStarted;
+    private bool _shutdownComplete;
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent; private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue; private bool _netPrimed, _pingPending;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
@@ -32,6 +37,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _ = InitializeHistoryAsync();
         try { _computer.Open(); StatusText.Text="Датчики и системная телеметрия запущены."; }
         catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
@@ -69,7 +75,16 @@ public partial class MainWindow : Window
             var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.UtcNow,cpuL.HasValue&&float.IsFinite(cpuL.Value)?cpuL.Value:double.NaN,gpuL.HasValue&&float.IsFinite(gpuL.Value)?gpuL.Value:double.NaN)); while(_history.Count>0 && _history.Peek().Time < DateTime.UtcNow.AddMinutes(-15)) _history.Dequeue(); DrawHistory();
+            var historySample = new HistorySample(
+                DateTime.UtcNow,
+                cpuL.HasValue && float.IsFinite(cpuL.Value) ? cpuL.Value : null,
+                gpuL.HasValue && float.IsFinite(gpuL.Value) ? gpuL.Value : null,
+                _sessionId);
+            _history.Enqueue(historySample);
+            _historyStore.Enqueue(historySample);
+            while (_history.Count > 0 && _history.Peek().TimestampUtc < DateTime.UtcNow.AddMinutes(-15))
+                _history.Dequeue();
+            DrawHistory();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryRead?$"{used:0.0}G":"Н/Д",FmtMemorySensor(vramSensor));
             if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
             if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
@@ -131,45 +146,75 @@ public partial class MainWindow : Window
             }
         }
     }
+    private async Task InitializeHistoryAsync()
+    {
+        try
+        {
+            var restored = await _historyStore.InitializeAsync();
+            foreach (var sample in restored)
+                _history.Enqueue(sample);
+            while (_history.Count > 0 && _history.Peek().TimestampUtc < DateTime.UtcNow.AddMinutes(-15))
+                _history.Dequeue();
+            await Dispatcher.InvokeAsync(DrawHistory);
+        }
+        catch (Exception ex)
+        {
+            await Dispatcher.InvokeAsync(() =>
+                StatusText.Text = "История недоступна; мониторинг продолжен без сохранения: " + ex.Message);
+        }
+    }
+
     private void DrawHistory()
     {
         HistoryCanvas.Children.Clear();
         var cutoff = DateTime.UtcNow.AddMinutes(-15);
-        var data = _history.Where(sample => sample.Time >= cutoff).ToArray();
+        var data = _history.Where(sample => sample.TimestampUtc >= cutoff).ToArray();
         if (data.Length < 2 || HistoryCanvas.ActualWidth < 10)
             return;
-
         double width = HistoryCanvas.ActualWidth;
         double height = HistoryCanvas.ActualHeight;
-        AddLine(data.Select(sample => (sample.Time, sample.Cpu)).ToArray(), cutoff, width, height, Brushes.DeepSkyBlue);
-        AddLine(data.Select(sample => (sample.Time, sample.Gpu)).ToArray(), cutoff, width, height, Brushes.MediumSpringGreen);
+        AddLine(data.Select(sample => (sample.TimestampUtc, sample.CpuLoad ?? double.NaN, sample.SessionId)).ToArray(),
+            cutoff, width, height, Brushes.DeepSkyBlue);
+        AddLine(data.Select(sample => (sample.TimestampUtc, sample.GpuLoad ?? double.NaN, sample.SessionId)).ToArray(),
+            cutoff, width, height, Brushes.MediumSpringGreen);
         HistoryCaption.Text = "CPU / GPU · последние 15 мин";
     }
 
-    private void AddLine((DateTime Time, double Value)[] samples, DateTime cutoff, double width, double height, Brush brush)
+    private void AddLine((DateTime Time, double Value, string SessionId)[] samples,
+        DateTime cutoff, double width, double height, Brush brush)
     {
-        var line = new Polyline { Stroke = brush, StrokeThickness = 1.6, Opacity = .9 };
-        double durationSeconds = 15 * 60;
-
+        Polyline line = NewHistoryLine(brush);
+        (DateTime Time, string SessionId)? previous = null;
+        const double maxGapSeconds = 3;
         foreach (var sample in samples)
         {
-            if (!double.IsFinite(sample.Value))
+            bool gap = previous.HasValue &&
+                (sample.SessionId != previous.Value.SessionId ||
+                 (sample.Time - previous.Value.Time).TotalSeconds > maxGapSeconds);
+            if (!double.IsFinite(sample.Value) || gap)
             {
                 if (line.Points.Count > 1)
                     HistoryCanvas.Children.Add(line);
-                line = new Polyline { Stroke = brush, StrokeThickness = 1.6, Opacity = .9 };
-                continue;
+                line = NewHistoryLine(brush);
+                if (!double.IsFinite(sample.Value))
+                {
+                    previous = null;
+                    continue;
+                }
             }
-
             double elapsed = (sample.Time - cutoff).TotalSeconds;
-            double x = Math.Clamp(elapsed / durationSeconds, 0, 1) * width;
+            double x = Math.Clamp(elapsed / 900d, 0, 1) * width;
             double y = height - Math.Clamp(sample.Value, 0, 100) / 100 * height;
             line.Points.Add(new Point(x, y));
+            previous = (sample.Time, sample.SessionId);
         }
-
         if (line.Points.Count > 1)
             HistoryCanvas.Children.Add(line);
     }
+
+    private static Polyline NewHistoryLine(Brush brush) =>
+        new() { Stroke = brush, StrokeThickness = 1.6, Opacity = .9 };
+
     private bool IsGameRunning()
     {
         string[] names = { "cs2", "rdr2", "GTA5", "Cyberpunk2077", "witcher3", "VALORANT-Win64-Shipping", "FortniteClient-Win64-Shipping" };
@@ -228,7 +273,28 @@ public partial class MainWindow : Window
     private static ISensor? FindSensor(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string name)=>s.FirstOrDefault(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).Sensor;
     private static string FmtMemorySensor(ISensor? sensor){if(sensor?.Value is not float value||!float.IsFinite(value)||value<0)return "Н/Д";return sensor.SensorType==SensorType.SmallData?$"{value:0} MB":$"{value:0.00} GB";}
     private static string Fmt(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0.0} W":"Н/Д";
-    protected override void OnClosed(EventArgs e){_timer.Stop();_processTimer.Stop();var h=new WindowInteropHelper(this).Handle;if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);_source?.RemoveHook(WndProc);_computer.Close();_overlay?.Close();base.OnClosed(e);}
+    protected override async void OnClosing(CancelEventArgs e)
+    {
+        if (!_shutdownComplete)
+        {
+            e.Cancel = true;
+            if (_shutdownStarted) return;
+            _shutdownStarted = true;
+            _timer.Stop();
+            _processTimer.Stop();
+            try { await _historyStore.DisposeAsync(); }
+            catch (Exception ex) { StatusText.Text = "Ошибка сохранения истории при закрытии: " + ex.Message; }
+            _shutdownComplete = true;
+            Dispatcher.BeginInvoke(new Action(Close));
+            return;
+        }
+        var h = new WindowInteropHelper(this).Handle;
+        if (h != IntPtr.Zero) UnregisterHotKey(h, HotkeyId);
+        _source?.RemoveHook(WndProc);
+        _computer.Close();
+        _overlay?.Close();
+        base.OnClosing(e);
+    }
     private sealed record ProcRow(string Name,string Cpu);
 }
 internal sealed class UpdateVisitor:IVisitor { public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){h.Update();foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
