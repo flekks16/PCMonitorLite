@@ -106,10 +106,16 @@ public partial class MainWindow : Window
             var vramSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Used")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Used");
             var vramTotalSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
             float? gpuP=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Power,"GPU Power","GPU Package")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Power,"GPU Power","GPU Package");
+            // Intel integrated graphics is a separate adapter. Its shared-memory usage is not reported as dedicated VRAM here.
+            float? intelGpuT=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Temperature);
+            float? intelGpuL=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Load);
+            float? intelGpuF=FindFirstValid(sensors,HardwareType.GpuIntel,SensorType.Clock);
             float? diskT=FindFirstValid(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
+            IntelGpuTemp.Text=FmtTemp(intelGpuT);
+            IntelGpuDetails.Text=$"Загрузка {Fmt(intelGpuL)} · Частота {FmtClock(intelGpuF)}";
             VramUsed.Text=FmtMemorySensor(vramSensor); VramDetails.Text=vramTotalSensor is not null?$"из {FmtMemorySensor(vramTotalSensor)}": "Датчик видеопамяти";
             RamUsed.Text=memoryRead?$"{used:0.0} / {total:0.0} GiB":"Н/Д"; RamPercent.Text=memoryRead?$"Использование {used/Math.Max(total,1)*100:0}%":"Память недоступна";
             DiskTemp.Text=FmtTemp(diskT); var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed); DiskInfo.Text=drive is null?"Заполнение диска Н/Д":$"{drive.Name} · свободно {drive.AvailableFreeSpace/1073741824d:0} GB из {drive.TotalSize/1073741824d:0} GB";
