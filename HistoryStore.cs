@@ -165,7 +165,7 @@ public sealed class HistoryStore : IAsyncDisposable
         }.ToString());
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout=3000;";
+        command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;";
         await command.ExecuteNonQueryAsync(cancellationToken);
         return connection;
     }
