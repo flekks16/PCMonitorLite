@@ -48,17 +48,17 @@ public partial class MainWindow : Window
     {
         try {
             _computer.Accept(new UpdateVisitor()); var sensors=EnumerateSensors(_computer.Hardware).ToList();
-            float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
-            float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
-            float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
-            float? cpuP=Find(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Power);
-            float? gpuT=Find(sensors,HardwareType.GpuNvidia,SensorType.Temperature)??Find(sensors,HardwareType.GpuAmd,SensorType.Temperature);
-            float? gpuL=Find(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")??Find(sensors,HardwareType.GpuAmd,SensorType.Load);
-            float? gpuF=Find(sensors,HardwareType.GpuNvidia,SensorType.Clock)??Find(sensors,HardwareType.GpuAmd,SensorType.Clock);
+            float? cpuT=FindNamed(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package","Core Max","CPU Core #1");
+            float? cpuL=FindNamed(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
+            float? cpuF=FindNamed(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1","Core #1");
+            float? cpuP=FindNamed(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package");
+            float? gpuT=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Temperature,"GPU Core","GPU Temperature")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Temperature,"GPU Core","GPU Temperature");
+            float? gpuL=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core");
+            float? gpuF=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Clock,"GPU Core")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Clock,"GPU Core");
             var vramSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Used")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Used");
             var vramTotalSensor=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
-            float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
-            float? diskT=Find(sensors,HardwareType.Storage,SensorType.Temperature);
+            float? gpuP=FindNamed(sensors,HardwareType.GpuNvidia,SensorType.Power,"GPU Power","GPU Package")??FindNamed(sensors,HardwareType.GpuAmd,SensorType.Power,"GPU Power","GPU Package");
+            float? diskT=FindFirstValid(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryRead=GlobalMemoryStatusEx(mem); double total=memoryRead?mem.ullTotalPhys/1073741824d:0, free=memoryRead?mem.ullAvailPhys/1073741824d:0, used=memoryRead?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
@@ -69,7 +69,7 @@ public partial class MainWindow : Window
             var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.Now,cpuL.HasValue&&float.IsFinite(cpuL.Value)?cpuL.Value:double.NaN,gpuL.HasValue&&float.IsFinite(gpuL.Value)?gpuL.Value:double.NaN)); while(_history.Count>0 && _history.Peek().Time < DateTime.Now.AddMinutes(-15)) _history.Dequeue(); DrawHistory();
+            _history.Enqueue((DateTime.UtcNow,cpuL.HasValue&&float.IsFinite(cpuL.Value)?cpuL.Value:double.NaN,gpuL.HasValue&&float.IsFinite(gpuL.Value)?gpuL.Value:double.NaN)); while(_history.Count>0 && _history.Peek().Time < DateTime.UtcNow.AddMinutes(-15)) _history.Dequeue(); DrawHistory();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryRead?$"{used:0.0}G":"Н/Д",FmtMemorySensor(vramSensor));
             if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
             if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
@@ -134,7 +134,7 @@ public partial class MainWindow : Window
     private void DrawHistory()
     {
         HistoryCanvas.Children.Clear();
-        var cutoff = DateTime.Now.AddMinutes(-15);
+        var cutoff = DateTime.UtcNow.AddMinutes(-15);
         var data = _history.Where(sample => sample.Time >= cutoff).ToArray();
         if (data.Length < 2 || HistoryCanvas.ActualWidth < 10)
             return;
@@ -207,8 +207,25 @@ public partial class MainWindow : Window
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list){foreach(var hw in list){foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware))yield return sub;}}
-    private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
-    private static ISensor? FindSensor(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string name)=>s.FirstOrDefault(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)).Sensor;
+    private static float? FindNamed(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType,params string[] names)
+    {
+        foreach (var name in names)
+        {
+            var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType &&
+                x.Sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
+            if (match.Sensor is not null)
+                return match.Sensor.Value;
+        }
+        return null;
+    }
+    private static float? FindFirstValid(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType type,SensorType sensorType)
+    {
+        var match = sensors.FirstOrDefault(x => x.Type == type && x.Sensor.SensorType == sensorType &&
+            x.Sensor.Value.HasValue && float.IsFinite(x.Sensor.Value.Value));
+        return match.Sensor?.Value;
+    }
+    private static ISensor? FindSensor(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string name)=>s.FirstOrDefault(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).Sensor;
     private static string FmtMemorySensor(ISensor? sensor){if(sensor?.Value is not float value||!float.IsFinite(value)||value<0)return "Н/Д";return sensor.SensorType==SensorType.SmallData?$"{value:0} MB":$"{value:0.00} GB";}
     private static string Fmt(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue&&float.IsFinite(x.Value)?$"{x:0.0} W":"Н/Д";
     protected override void OnClosed(EventArgs e){_timer.Stop();_processTimer.Stop();var h=new WindowInteropHelper(this).Handle;if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);_source?.RemoveHook(WndProc);_computer.Close();_overlay?.Close();base.OnClosed(e);}
