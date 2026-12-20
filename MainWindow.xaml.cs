@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private bool _shutdownStarted;
     private bool _shutdownComplete;
+    private Task _historyInitializationTask = Task.CompletedTask;
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent; private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue; private bool _netPrimed, _pingPending;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
@@ -37,7 +38,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _ = InitializeHistoryAsync();
+        _historyInitializationTask = InitializeHistoryAsync();
         try { _computer.Open(); StatusText.Text="Датчики и системная телеметрия запущены."; }
         catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
@@ -287,7 +288,11 @@ public partial class MainWindow : Window
             _shutdownStarted = true;
             _timer.Stop();
             _processTimer.Stop();
-            try { await _historyStore.DisposeAsync(); }
+            try
+            {
+                await _historyInitializationTask;
+                await _historyStore.DisposeAsync();
+            }
             catch (Exception ex) { StatusText.Text = "Ошибка сохранения истории при закрытии: " + ex.Message; }
             _shutdownComplete = true;
             Dispatcher.BeginInvoke(new Action(Close));
