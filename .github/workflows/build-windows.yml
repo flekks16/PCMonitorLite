@@ -2,6 +2,8 @@ name: Build PC Monitor Lite
 on:
   workflow_dispatch:
   push:
+    branches: [ main, master, 'fix/**' ]
+  pull_request:
     branches: [ main, master ]
 permissions:
   contents: read
@@ -15,7 +17,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - name: Publish self-contained Windows x64 EXE
-        run: dotnet publish .\PCMonitorLite.csproj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true
+        run: dotnet publish .\PCMonitorLite.csproj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
