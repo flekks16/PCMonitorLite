@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private string _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,TelemetryMetricDefinition> _systemMetricDefinitions=new(StringComparer.Ordinal);
     // Reused on the UI thread; TelemetryWriter copies the batch before returning from TryEnqueueBatch.
     private readonly List<TelemetryWrite> _telemetryBatchBuffer=new(256);
     private readonly HashSet<string> _seenSensorIds=new(StringComparer.Ordinal);
@@ -773,16 +774,25 @@ public partial class MainWindow : Window
         }
     }
 
-    private static void AddSystemMetric(
+    private void AddSystemMetric(
         ICollection<TelemetryWrite> batch,DateTimeOffset timestamp,string metricId,string component,string displayName,string unit,double? value)
     {
-        var status=value.HasValue&&double.IsFinite(value.Value)
+        if(!_systemMetricDefinitions.TryGetValue(metricId,out var definition)
+            ||!string.Equals(definition.Component,component,StringComparison.Ordinal)
+            ||!string.Equals(definition.DisplayName,displayName,StringComparison.Ordinal)
+            ||!string.Equals(definition.Unit,unit,StringComparison.Ordinal))
+        {
+            definition=new TelemetryMetricDefinition(metricId,metricId,component,displayName,unit);
+            _systemMetricDefinitions[metricId]=definition;
+        }
+
+        bool available=value.HasValue&&double.IsFinite(value.Value);
+        var status=available
             ?TelemetryValueStatus.Available
             :TelemetryValueStatus.TemporarilyUnavailable;
         batch.Add(new TelemetryWrite(
-            new TelemetryMetricDefinition(metricId,metricId,component,displayName,unit),
-            new TelemetrySample(timestamp,
-                value.HasValue&&double.IsFinite(value.Value)?value:null,status)));
+            definition,
+            new TelemetrySample(timestamp,available?value:null,status)));
     }
 
     private void RefreshSystemDriveSnapshotIfDue()
