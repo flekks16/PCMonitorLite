@@ -1,6 +1,6 @@
 namespace PCMonitorLite.Hardware;
 
-internal sealed record SafeEnumerationResult<T>(IReadOnlyList<T> Items,bool IsComplete);
+internal sealed record SafeEnumerationResult<T>(IReadOnlyList<T> Items,bool IsComplete,Exception? Error=null);
 
 /// <summary>
 /// Materializes an external collection without discarding items yielded before a failure.
@@ -26,16 +26,16 @@ internal static class SafeEnumeration
         {
             IEnumerable<T> source=getItems();
             if(source is null)
-                return new SafeEnumerationResult<T>(items,false);
+                return new SafeEnumerationResult<T>(items,false,new InvalidOperationException("The collection factory returned null."));
 
             foreach(T item in source)
                 items.Add(item);
 
             return new SafeEnumerationResult<T>(items,true);
         }
-        catch(Exception)
+        catch(Exception ex) when(ex is not OutOfMemoryException)
         {
-            return new SafeEnumerationResult<T>(items,false);
+            return new SafeEnumerationResult<T>(items,false,ex);
         }
     }
 }
