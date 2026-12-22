@@ -211,10 +211,12 @@
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="NETWORK" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
-                            <TextBlock x:Name="NetDown" Text="↓ —" FontSize="19" FontWeight="SemiBold" Margin="0,8,0,1"/>
+                            <TextBlock Text="NETWORK / СЕТЬ" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                            <TextBlock x:Name="NetDown" Text="↓ —" FontSize="19" FontWeight="SemiBold" Margin="0,7,0,1"/>
                             <TextBlock x:Name="NetUp" Text="↑ —" Foreground="#C5C0D0" FontSize="13"/>
-                            <TextBlock x:Name="PingText" Text="Ping —" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"/>
+                            <ComboBox x:Name="NetworkAdapterCombo" Margin="0,7,0,0" FontSize="10" Height="25" SelectionChanged="NetworkAdapter_Changed" ToolTip="Автоматический выбор или конкретный сетевой адаптер"/>
+                            <Canvas x:Name="NetworkMiniHistory" Height="22" Margin="0,6,0,0" ClipToBounds="True"/>
+                            <TextBlock x:Name="PingText" Text="Роутер — · Интернет —" Foreground="{StaticResource MutedBrush}" FontSize="10" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
                 </UniformGrid>
@@ -236,9 +238,11 @@
                     </Border>
                     <Border Style="{StaticResource Card}" Grid.Column="1" Margin="6">
                         <StackPanel>
-                            <TextBlock Text="Вентиляторы и питание" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock x:Name="FanInfo" Text="Обороты: датчик не найден" Margin="0,14,0,4" Foreground="#D5D0DF" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="PowerInfo" Text="Мощность CPU/GPU: Н/Д" Foreground="#D5D0DF" TextWrapping="Wrap"/>
+                            <TextBlock Text="ВЕНТИЛЯТОРЫ И ПИТАНИЕ" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="FanInfo" Text="Обороты: поиск датчиков" Margin="0,10,0,4" Foreground="#D5D0DF" TextWrapping="Wrap"/>
+                            <Canvas x:Name="FanMiniHistory" Height="26" Margin="0,4,0,7" ClipToBounds="True"/>
+                            <TextBlock x:Name="FanAvailability" Text="Доступность датчиков не проверена" Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="PowerInfo" Text="Мощность CPU/GPU: Н/Д" Margin="0,8,0,0" Foreground="#D5D0DF" TextWrapping="Wrap"/>
                             <TextBlock x:Name="ThrottleInfo" Text="Троттлинг: нет данных" Margin="0,8,0,0" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
