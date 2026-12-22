@@ -11,6 +11,15 @@ public partial class OverlayWindow : Window
     [DllImport("user32.dll")]
     private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
 
+    private const int GwlExStyle = -20;
+    private const long WsExNoActivate = 0x08000000L;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr newValue);
+
     private const string SettingsPath = @"Software\flekks";
 
     public OverlayWindow()
@@ -21,6 +30,21 @@ public partial class OverlayWindow : Window
 
     private void Overlay_Loaded(object sender, RoutedEventArgs e)
     {
+        // Keep mouse dragging non-activating so the game remains the foreground process.
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle != IntPtr.Zero)
+        {
+            IntPtr extendedStyle = GetWindowLongPtr(handle, GwlExStyle);
+            Marshal.SetLastPInvokeError(0);
+            SetWindowLongPtr(
+                handle,
+                GwlExStyle,
+                new IntPtr(extendedStyle.ToInt64() | WsExNoActivate));
+            int error = Marshal.GetLastPInvokeError();
+            if (error != 0)
+                System.Diagnostics.Debug.WriteLine("Could not set the overlay no-activate style: " + error);
+        }
+
         RestorePosition();
     }
 
