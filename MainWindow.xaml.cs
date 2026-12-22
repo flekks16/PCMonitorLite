@@ -768,8 +768,7 @@ public partial class MainWindow : Window
                 &&string.Equals(x.Unit,"%",StringComparison.Ordinal))
             .ToList();
         return candidates.FirstOrDefault(x=>string.Equals(x.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))?.MetricId
-            ??candidates.FirstOrDefault(x=>x.MetricId.Contains("/load",StringComparison.OrdinalIgnoreCase))?.MetricId
-            ??candidates.FirstOrDefault()?.MetricId;
+            ??candidates.FirstOrDefault(x=>x.MetricId.Contains("/load",StringComparison.OrdinalIgnoreCase))?.MetricId;
     }
 
     private async Task RefreshPersistentHistoryAsync()
