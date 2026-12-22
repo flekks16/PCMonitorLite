@@ -163,6 +163,8 @@
                                 <TextBlock Text="GRAPHICS / GPU" Foreground="{StaticResource AccentSoftBrush}" FontSize="11" FontWeight="SemiBold"/>
                                 <TextBlock Text="Температура" Foreground="{StaticResource MutedBrush}" FontSize="10" Margin="0,3,0,5"/>
                                 <TextBlock x:Name="GpuDetails" Text="Загрузка — · Частота —" Foreground="#C5C0D0" FontSize="13" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="VramUsed" Text="VRAM —" FontSize="13" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                <TextBlock x:Name="VramDetails" Text="Видеопамять недоступна" Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap"/>
                                 <ProgressBar x:Name="GpuLoadBar" Minimum="0" Maximum="100" Height="5" Margin="0,10,0,0" Background="#393543" Foreground="{StaticResource AccentSoftBrush}"/>
                                 <Canvas x:Name="GpuMiniHistory" Height="24" Margin="0,8,0,0" ClipToBounds="True"/>
                                 <Expander Header="Дополнительные датчики" Margin="0,7,0,0" FontSize="11" Foreground="{StaticResource MutedBrush}">
@@ -175,13 +177,6 @@
 
                 <TextBlock Text="КОМПОНЕНТЫ" Foreground="{StaticResource MutedBrush}" FontSize="10" FontWeight="Bold" Margin="10,12,0,0"/>
                 <UniformGrid x:Name="SecondaryCardsGrid" Columns="4" SizeChanged="SecondaryCardsGrid_SizeChanged">
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <TextBlock Text="VRAM" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
-                            <TextBlock x:Name="VramUsed" Text="—" FontSize="25" FontWeight="SemiBold" Margin="0,8,0,2"/>
-                            <TextBlock x:Name="VramDetails" Text="Использование видеопамяти" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="RAM / ОПЕРАТИВНАЯ ПАМЯТЬ" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
