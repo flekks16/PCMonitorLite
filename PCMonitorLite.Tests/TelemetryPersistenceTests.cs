@@ -254,11 +254,11 @@ public sealed class SqliteTelemetryStoreTests
         {
             new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(120), null, TelemetryValueStatus.NotDetected)),
             new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), 42, TelemetryValueStatus.Available)),
-            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected)),
-            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(240), null, TelemetryValueStatus.NotDetected))
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(150), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected))
         });
 
-        var samples = await store.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(241));
+        var samples = await store.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(181));
 
         Assert.Equal(3, samples.Count);
         Assert.Equal(
@@ -266,7 +266,7 @@ public sealed class SqliteTelemetryStoreTests
             {
                 start.AddSeconds(60).ToUnixTimeMilliseconds(),
                 start.AddSeconds(120).ToUnixTimeMilliseconds(),
-                start.AddSeconds(240).ToUnixTimeMilliseconds()
+                start.AddSeconds(180).ToUnixTimeMilliseconds()
             },
             samples.Select(sample => sample.TimestampUtc.ToUnixTimeMilliseconds()));
     }
@@ -294,11 +294,11 @@ public sealed class SqliteTelemetryStoreTests
         await reopenedStore.InitializeAsync();
         await reopenedStore.SaveBatchAsync(new[]
         {
-            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected)),
-            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(240), null, TelemetryValueStatus.NotDetected))
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(150), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected))
         });
 
-        var samples = await reopenedStore.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(241));
+        var samples = await reopenedStore.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(181));
 
         Assert.Equal(3, samples.Count);
         Assert.Equal(
@@ -306,7 +306,7 @@ public sealed class SqliteTelemetryStoreTests
             {
                 start.AddSeconds(60).ToUnixTimeMilliseconds(),
                 start.AddSeconds(120).ToUnixTimeMilliseconds(),
-                start.AddSeconds(240).ToUnixTimeMilliseconds()
+                start.AddSeconds(180).ToUnixTimeMilliseconds()
             },
             samples.Select(sample => sample.TimestampUtc.ToUnixTimeMilliseconds()));
     }
