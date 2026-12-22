@@ -79,7 +79,9 @@ public partial class OverlayWindow : Window
 
     public void SetCaptureExclusion(bool enabled)
     {
-        var handle = new WindowInteropHelper(this).Handle;
+        // The overlay can be configured before Show() creates its HWND.
+        // EnsureHandle() creates it so Display Affinity is applied on the first opening too.
+        var handle = new WindowInteropHelper(this).EnsureHandle();
         SetWindowDisplayAffinity(handle, enabled ? 0x00000011u : 0u);
     }
 
