@@ -22,6 +22,9 @@ public partial class MainWindow : Window
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
+    private readonly DispatcherTimer _retentionTimer = new() { Interval=TimeSpan.FromHours(1) };
+    private Task? _retentionCleanupTask;
+    private bool _retentionCleanupRunning;
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent;
@@ -52,6 +55,7 @@ public partial class MainWindow : Window
         catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
+        _retentionTimer.Tick += (_,_) => _retentionCleanupTask=CleanupTelemetryRetentionAsync();
         UpdateReadings(); UpdateProcesses();
     }
     private async void Window_Loaded(object sender,RoutedEventArgs e)
@@ -77,6 +81,18 @@ public partial class MainWindow : Window
             store=new SqliteTelemetryStore(databasePath);
             await store.InitializeAsync();
 
+            // Keep at least the latest 24 hours of samples; cleanup uses an exclusive cutoff.
+            try
+            {
+                int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+                if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
+            }
+            catch(Exception retentionError)
+            {
+                // A cleanup failure must not disable telemetry collection or startup.
+                Debug.WriteLine("Initial telemetry retention cleanup failed: "+retentionError);
+            }
+
             // Restore hardware sensor definitions before polling starts writing again.
             // System metrics are intentionally excluded: they are emitted independently
             // and must not be marked NotDetected by the hardware-sensor reconciliation pass.
@@ -91,6 +107,7 @@ public partial class MainWindow : Window
             var writer=new TelemetryWriter(store);
             _telemetryStore=store;
             _telemetryWriter=writer;
+            _retentionTimer.Start();
             store=null;
             _telemetryInitializationError=null;
             StatusText.Text="Телеметрия запущена · история сохраняется локально.";
@@ -104,6 +121,26 @@ public partial class MainWindow : Window
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
             }
             StatusText.Text="Сохранение истории недоступно: "+ex.Message;
+        }
+    }
+
+    private async Task CleanupTelemetryRetentionAsync()
+    {
+        if(_retentionCleanupRunning||_telemetryStore is not { } store)return;
+        _retentionCleanupRunning=true;
+        try
+        {
+            int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+            if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Scheduled telemetry retention cleanup failed: "+ex);
+            if(!_shutdownStarted)StatusText.Text="Очистка старой истории не удалась: "+ex.Message;
+        }
+        finally
+        {
+            _retentionCleanupRunning=false;
         }
     }
 
@@ -781,6 +818,7 @@ public partial class MainWindow : Window
 
         _timer.Stop();
         _processTimer.Stop();
+        _retentionTimer.Stop();
         try
         {
             var h=new WindowInteropHelper(this).Handle;
@@ -802,6 +840,16 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             Debug.WriteLine("Telemetry initialization wait failed: "+ex);
+        }
+
+        try
+        {
+            if(_retentionCleanupTask is not null)
+                await _retentionCleanupTask;
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Telemetry retention shutdown wait failed: "+ex);
         }
 
         try
