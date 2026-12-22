@@ -95,7 +95,7 @@
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left">
                     <TextBlock Text="flekks" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
-                    <TextBlock Text="HARDWARE MONITORING" FontSize="10" CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" Margin="1,4,0,0"/>
+                    <TextBlock Text="HARDWARE MONITORING" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="1,4,0,0"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="OverlayButton" Content="Оверлей · F10" Margin="0,0,9,0" Click="OverlayButton_Click"/>
