@@ -301,35 +301,40 @@ public sealed class TelemetryWriter : IAsyncDisposable
             // The writer is already shutting down.
         }
 
-        int failedBefore = checked((int)Math.Min(int.MaxValue, FailedSampleCount));
-        Task spoolTask = Task.Run(() =>
+        bool spoolCompleted = _spool is not null;
+        if (_spool is null)
         {
             foreach (var batch in pendingBatches)
-                PersistToSpool(batch);
-        });
-
-        bool spoolCompleted;
-        try
-        {
-            await spoolTask.WaitAsync(emergencySpoolTimeout).ConfigureAwait(false);
-            spoolCompleted = true;
-        }
-        catch (TimeoutException)
-        {
-            spoolCompleted = false;
-            Volatile.Write(ref _lastError,
-                "Emergency telemetry spool exceeded its shutdown time budget.");
-        }
-        catch (Exception ex)
-        {
-            spoolCompleted = false;
-            Volatile.Write(ref _lastError, "Emergency telemetry spool failed: " + ex.Message);
-        }
-
-        if (!spoolCompleted && _spool is null)
-        {
-            foreach (var batch in pendingBatches)
+            {
                 Interlocked.Add(ref _failedSampleCount, batch.Count);
+                Interlocked.Increment(ref _spoolFailureCount);
+            }
+            Volatile.Write(ref _lastError,
+                "Emergency shutdown could not preserve telemetry because the disk spool is unavailable.");
+        }
+        else
+        {
+            Task spoolTask = Task.Run(() =>
+            {
+                foreach (var batch in pendingBatches)
+                    PersistToSpool(batch);
+            });
+
+            try
+            {
+                await spoolTask.WaitAsync(emergencySpoolTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                spoolCompleted = false;
+                Volatile.Write(ref _lastError,
+                    "Emergency telemetry spool exceeded its shutdown time budget.");
+            }
+            catch (Exception ex)
+            {
+                spoolCompleted = false;
+                Volatile.Write(ref _lastError, "Emergency telemetry spool failed: " + ex.Message);
+            }
         }
 
         return new TelemetryWriterShutdownResult(
