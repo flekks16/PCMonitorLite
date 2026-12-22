@@ -62,6 +62,8 @@ public partial class MainWindow : Window
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
     private readonly Dictionary<string,(string Name,double? Rpm)> _currentFanReadings=new(StringComparer.Ordinal);
+    private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
+    private string _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
@@ -403,8 +405,13 @@ public partial class MainWindow : Window
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
             UpdateTemperatureRing(CpuTempRing,cpuT); UpdateTemperatureRing(GpuTempRing,gpuT);
-            CpuExtraSensors.Text=FormatExtraSensors(sensors,HardwareType.Cpu);
-            GpuExtraSensors.Text=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd);
+            if(isNewHardwareSnapshot)
+            {
+                _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu);
+                _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd);
+            }
+            CpuExtraSensors.Text=_cachedCpuExtraSensors;
+            GpuExtraSensors.Text=_cachedGpuExtraSensors;
             CpuLoadBar.Visibility=cpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
             GpuLoadBar.Visibility=gpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
             if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
@@ -464,7 +471,6 @@ public partial class MainWindow : Window
             {
                 if(item.SensorType!=SensorType.Fan)
                     continue;
-            {
                 string key=item.MetricId;
                 double? rpm=!item.UpdateFailed&&item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
                 currentFans[key]=($"{item.HardwareType} · {item.Name}",rpm);
