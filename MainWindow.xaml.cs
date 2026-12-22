@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _telemetryRetryTimer = new() { Interval=TimeSpan.FromSeconds(30) };
     private Task? _retentionCleanupTask;
     private Task? _historyRefreshTask;
+    private Task? _telemetryRecoveryTask;
+    private readonly CancellationTokenSource _shutdownCancellation = new();
+    private readonly CancellationTokenSource _telemetryInitializationCancellation = new();
     private bool _historyRefreshRunning;
     private string? _cpuLoadMetricId, _gpuLoadMetricId;
     private IReadOnlyList<TelemetrySample> _cachedCpuHistorySamples=Array.Empty<TelemetrySample>();
@@ -74,7 +77,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
-        _telemetryRetryTimer.Tick += async (_,_) => await RetryTelemetryInitializationAsync();
+        _telemetryRetryTimer.Tick += (_,_) => { _telemetryRecoveryTask=RetryTelemetryInitializationAsync(); };
         _historyRefreshTimer.Tick += (_,_) => { if(!_historyRefreshRunning)_historyRefreshTask=RefreshPersistentHistoryAsync(); };
         UpdateReadings(); UpdateProcesses();
     }
@@ -86,7 +89,7 @@ public partial class MainWindow : Window
         UpdateSecondaryCardColumns();
         LoadNetworkAdapterPreference();
 
-        _telemetryInitializationTask=InitializeTelemetryAsync();
+        _telemetryInitializationTask=InitializeTelemetryAsync(_telemetryInitializationCancellation.Token);
         await _telemetryInitializationTask;
         if(_shutdownStarted)return;
         ResolveHistoryMetricIdsFromCatalog();
@@ -110,7 +113,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task InitializeTelemetryAsync()
+    private async Task InitializeTelemetryAsync(CancellationToken cancellationToken = default)
     {
         SqliteTelemetryStore? store=null;
         TelemetrySpool? spool=null;
@@ -136,7 +139,7 @@ public partial class MainWindow : Window
             bool storeReady=false;
             try
             {
-                await store.InitializeAsync();
+                await store.InitializeAsync(cancellationToken);
                 storeReady=true;
             }
             catch(Exception databaseError)
@@ -145,12 +148,13 @@ public partial class MainWindow : Window
                 Debug.WriteLine("Primary telemetry database is unavailable; collection will use the disk spool: "+databaseError);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if(storeReady)
             {
                 // Keep at least the latest 24 hours of samples; cleanup uses an exclusive cutoff.
                 try
                 {
-                    int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+                    int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24), cancellationToken);
                     if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
                 }
                 catch(Exception retentionError)
@@ -160,7 +164,7 @@ public partial class MainWindow : Window
 
                 try
                 {
-                    await RestoreTelemetryMetricDefinitionsAsync(store);
+                    await RestoreTelemetryMetricDefinitionsAsync(store, cancellationToken);
                 }
                 catch(Exception catalogError)
                 {
@@ -168,6 +172,7 @@ public partial class MainWindow : Window
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var writer=new TelemetryWriter(store,spool:spool);
             _telemetryStore=store;
             _telemetryWriter=writer;
@@ -191,7 +196,7 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             _telemetryInitializationError=ex.Message;
-            if(store is not null)
+            if(store is not null && !cancellationToken.IsCancellationRequested)
             {
                 try { await store.DisposeAsync(); }
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
@@ -200,11 +205,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RestoreTelemetryMetricDefinitionsAsync(SqliteTelemetryStore store)
+    private async Task RestoreTelemetryMetricDefinitionsAsync(
+        SqliteTelemetryStore store,
+        CancellationToken cancellationToken = default)
     {
         // Restore hardware sensor definitions before polling resumes writing.
         // System metrics are emitted independently and must not be reconciled as missing hardware.
-        var storedDefinitions=await store.ReadMetricDefinitionsAsync();
+        var storedDefinitions=await store.ReadMetricDefinitionsAsync(cancellationToken);
         foreach(var definition in storedDefinitions)
         {
             if(Enum.TryParse<HardwareType>(definition.Component,out var hardwareType)
@@ -223,14 +230,14 @@ public partial class MainWindow : Window
             StatusText.Text="Повторное подключение к локальной истории телеметрии...";
             if(_telemetryStore is { } existingStore)
             {
-                await existingStore.InitializeAsync();
-                await RestoreTelemetryMetricDefinitionsAsync(existingStore);
+                await existingStore.InitializeAsync(_shutdownCancellation.Token);
+                await RestoreTelemetryMetricDefinitionsAsync(existingStore, _shutdownCancellation.Token);
                 _telemetryStoreReady=true;
                 _telemetryInitializationError=null;
             }
             else
             {
-                _telemetryInitializationTask=InitializeTelemetryAsync();
+                _telemetryInitializationTask=InitializeTelemetryAsync(_telemetryInitializationCancellation.Token);
                 await _telemetryInitializationTask;
             }
 
@@ -261,7 +268,7 @@ public partial class MainWindow : Window
         _retentionCleanupRunning=true;
         try
         {
-            int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+            int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24), _shutdownCancellation.Token);
             if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
         }
         catch(Exception ex)
@@ -1084,10 +1091,10 @@ public partial class MainWindow : Window
             DateTimeOffset toUtc=DateTimeOffset.UtcNow;
             DateTimeOffset fromUtc=toUtc.AddMinutes(-15);
             Task<IReadOnlyList<TelemetrySample>> cpuTask=_cpuLoadMetricId is { Length: > 0 } cpuId
-                ?store.ReadSamplesAsync(cpuId,fromUtc,toUtc)
+                ?store.ReadSamplesAsync(cpuId,fromUtc,toUtc,_shutdownCancellation.Token)
                 :Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
             Task<IReadOnlyList<TelemetrySample>> gpuTask=_gpuLoadMetricId is { Length: > 0 } gpuId
-                ?store.ReadSamplesAsync(gpuId,fromUtc,toUtc)
+                ?store.ReadSamplesAsync(gpuId,fromUtc,toUtc,_shutdownCancellation.Token)
                 :Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
             await Task.WhenAll(cpuTask,gpuTask);
             DrawPersistentHistory(cpuTask.Result,gpuTask.Result,fromUtc,toUtc);
@@ -1097,9 +1104,10 @@ public partial class MainWindow : Window
             Debug.WriteLine("Persistent graph refresh failed: "+ex);
             // Keep the last successfully rendered history visible during a transient read failure.
             // The next successful refresh replaces the cache and redraws the graph.
-            HistoryCaption.Text=_hasCachedPersistentHistory
-                ?"История SQLite временно недоступна · показаны последние сохранённые данные"
-                :"История SQLite временно недоступна";
+            if(!_shutdownStarted)
+                HistoryCaption.Text=_hasCachedPersistentHistory
+                    ?"История SQLite временно недоступна · показаны последние сохранённые данные"
+                    :"История SQLite временно недоступна";
         }
         finally
         {
@@ -1304,16 +1312,47 @@ public partial class MainWindow : Window
         base.OnClosing(e);
         if(e.Cancel||_allowClose)return;
 
-        // Keep the window alive until asynchronous initialization and accepted writes finish.
         e.Cancel=true;
         if(_shutdownStarted)return;
         _shutdownStarted=true;
+        var shutdownClock=Stopwatch.StartNew();
+
+        TimeSpan RemainingShutdownTime()
+            =>TimeSpan.FromSeconds(Math.Max(0,10-shutdownClock.Elapsed.TotalSeconds));
+
+        async Task WaitForShutdownTaskAsync(Task? task,string operation,TimeSpan maximumWait)
+        {
+            if(task is null||task.IsCompleted)
+            {
+                if(task is not null)
+                {
+                    try { await task; }
+                    catch(Exception ex) { Debug.WriteLine(operation+" failed: "+ex); }
+                }
+                return;
+            }
+
+            TimeSpan allowance=RemainingShutdownTime();
+            if(allowance>maximumWait)allowance=maximumWait;
+            if(allowance<=TimeSpan.Zero)
+            {
+                Debug.WriteLine(operation+" skipped because the shutdown time budget is exhausted.");
+                return;
+            }
+
+            try { await task.WaitAsync(allowance); }
+            catch(TimeoutException) { Debug.WriteLine(operation+" exceeded its shutdown wait budget."); }
+            catch(Exception ex) { Debug.WriteLine(operation+" failed: "+ex); }
+        }
 
         _timer.Stop();
         _processTimer.Stop();
         _retentionTimer.Stop();
         _historyRefreshTimer.Stop();
         _telemetryRetryTimer.Stop();
+        _shutdownCancellation.Cancel();
+        _telemetryInitializationCancellation.Cancel();
+
         try
         {
             var h=new WindowInteropHelper(this).Handle;
@@ -1343,68 +1382,71 @@ public partial class MainWindow : Window
             Debug.WriteLine("Overlay shutdown failed: "+ex);
         }
 
-        try
+        // Reserve at most two seconds for tasks that may still be using the store.
+        await WaitForShutdownTaskAsync(_telemetryInitializationTask,"Telemetry initialization",TimeSpan.FromMilliseconds(500));
+        await WaitForShutdownTaskAsync(_historyRefreshTask,"Persistent history refresh",TimeSpan.FromMilliseconds(500));
+        await WaitForShutdownTaskAsync(_retentionCleanupTask,"Telemetry retention cleanup",TimeSpan.FromMilliseconds(500));
+        await WaitForShutdownTaskAsync(_telemetryRecoveryTask,"Telemetry recovery",TimeSpan.FromMilliseconds(500));
+        await WaitForShutdownTaskAsync(_networkPingTask,"Network ping",TimeSpan.FromMilliseconds(700));
+
+        bool writerStopped=true;
+        if(_telemetryWriter is not null)
         {
-            if(_telemetryInitializationTask is not null)
-                await _telemetryInitializationTask;
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Telemetry initialization wait failed: "+ex);
+            TimeSpan remaining=RemainingShutdownTime();
+            TimeSpan emergencyBudget=TimeSpan.FromSeconds(3);
+            TimeSpan gracefulBudget=remaining>emergencyBudget
+                ?remaining-emergencyBudget
+                :TimeSpan.Zero;
+            if(gracefulBudget>TimeSpan.FromSeconds(5))
+                gracefulBudget=TimeSpan.FromSeconds(5);
+            remaining=RemainingShutdownTime();
+            if(emergencyBudget>remaining-gracefulBudget)
+                emergencyBudget=remaining>gracefulBudget?remaining-gracefulBudget:TimeSpan.Zero;
+
+            try
+            {
+                var result=await _telemetryWriter.ShutdownAsync(gracefulBudget,emergencyBudget);
+                writerStopped=result.WorkerStopped;
+                if(!result.GracefulDrainCompleted)
+                {
+                    Debug.WriteLine(
+                        $"Telemetry writer used emergency shutdown. Spool completed: {result.EmergencySpoolCompleted}; " +
+                        $"worker stopped: {result.WorkerStopped}; batches handled: {result.EmergencySpoolBatchCount}; " +
+                        $"failed samples: {result.FailedSampleCount}; error: {_telemetryWriter.LastError}");
+                }
+            }
+            catch(Exception ex)
+            {
+                writerStopped=_telemetryWriter.IsWorkerStopped;
+                Debug.WriteLine("Telemetry writer shutdown failed: "+ex);
+            }
         }
 
-        try
-        {
-            if(_historyRefreshTask is not null)
-                await _historyRefreshTask;
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Persistent history shutdown wait failed: "+ex);
-        }
+        bool otherStoreTasksStopped=
+            (_telemetryInitializationTask?.IsCompleted??true)
+            &&(_historyRefreshTask?.IsCompleted??true)
+            &&(_retentionCleanupTask?.IsCompleted??true)
+            &&(_telemetryRecoveryTask?.IsCompleted??true);
 
-        try
+        if(_telemetryStore is not null&&writerStopped&&otherStoreTasksStopped)
         {
-            if(_retentionCleanupTask is not null)
-                await _retentionCleanupTask;
+            try
+            {
+                // Dispose only after every known store user has stopped.
+                await _telemetryStore.DisposeAsync().AsTask().WaitAsync(RemainingShutdownTime());
+            }
+            catch(TimeoutException)
+            {
+                Debug.WriteLine("Telemetry store disposal exceeded the remaining shutdown budget; leaving it to process teardown.");
+            }
+            catch(Exception ex)
+            {
+                Debug.WriteLine("Telemetry store shutdown failed: "+ex);
+            }
         }
-        catch(Exception ex)
+        else if(_telemetryStore is not null)
         {
-            Debug.WriteLine("Telemetry retention shutdown wait failed: "+ex);
-        }
-
-        try
-        {
-            // Finish an in-flight ping before closing the writer so its final
-            // telemetry samples cannot race with queue completion.
-            // Network statistics collection is read-only and runs off the UI thread.
-            // Do not block shutdown on a potentially stalled Windows network API.
-            if(_networkPingTask is not null)
-                await _networkPingTask;
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Network ping shutdown wait failed: "+ex);
-        }
-
-        try
-        {
-            if(_telemetryWriter is not null)
-                await _telemetryWriter.DisposeAsync();
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Telemetry writer shutdown failed: "+ex);
-        }
-
-        try
-        {
-            if(_telemetryStore is not null)
-                await _telemetryStore.DisposeAsync();
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Telemetry store shutdown failed: "+ex);
+            Debug.WriteLine("Telemetry store was not disposed because a background operation may still be using it.");
         }
 
         _allowClose=true;
