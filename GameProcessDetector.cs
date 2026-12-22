@@ -242,7 +242,8 @@ public static class GameProcessDetector
                                 ?? child.GetValue("InstallDir") as string
                                 ?? child.GetValue("InstallPath") as string;
 
-                            if (IsSupportedPublisher(publisher, displayName, subKeyPath))
+                            if (IsSupportedPublisher(publisher, displayName, subKeyPath)
+                                && !IsLauncherApplication(displayName))
                                 AddDirectory(directories, installLocation ?? gameInstall);
                         }
                         catch { }
@@ -251,6 +252,23 @@ public static class GameProcessDetector
                 catch { }
             }
         }
+    }
+
+    private static bool IsLauncherApplication(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return false;
+
+        string[] launcherNames =
+        {
+            "Steam", "Epic Games Launcher", "EA app", "EA Desktop",
+            "Ubisoft Connect", "Uplay", "GOG GALAXY", "Battle.net",
+            "Rockstar Games Launcher", "Amazon Games", "Riot Client",
+            "itch", "Xbox"
+        };
+
+        return launcherNames.Any(name =>
+            displayName.Contains(name, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsSupportedPublisher(string? publisher, string? displayName, string registryPath)
@@ -281,12 +299,6 @@ public static class GameProcessDetector
             @"C:\Program Files (x86)\Overwatch",
             @"C:\Program Files\Diablo IV",
             @"C:\Program Files (x86)\Diablo IV",
-            @"C:\Program Files\Rockstar Games",
-            @"C:\Program Files (x86)\Rockstar Games",
-            @"C:\Program Files\Amazon Games",
-            @"C:\Program Files (x86)\Amazon Games",
-            @"C:\Program Files\Riot Games",
-            @"C:\Program Files (x86)\Riot Games",
             @"C:\GOG Games",
             @"C:\Program Files\GOG Galaxy\Games",
             @"C:\Program Files (x86)\GOG Galaxy\Games",
@@ -312,7 +324,6 @@ public static class GameProcessDetector
         {
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             AddDirectory(directories, Path.Combine(userProfile, "GOG Games"));
-            AddDirectory(directories, Path.Combine(userProfile, "Games"));
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             AddDirectory(directories, Path.Combine(appData, "itch", "apps"));
         }
