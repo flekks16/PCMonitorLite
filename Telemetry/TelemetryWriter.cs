@@ -166,7 +166,12 @@ public sealed class TelemetryWriter : IAsyncDisposable
                 if (pending is null)
                     return true;
 
-                await _store.SaveBatchAsync(pending.Writes).ConfigureAwait(false);
+                if (!await TrySaveWithRetriesAsync(pending.Writes).ConfigureAwait(false))
+                {
+                    _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
+                    return false;
+                }
+
                 _spool.Remove(pending);
                 replayed++;
             }
