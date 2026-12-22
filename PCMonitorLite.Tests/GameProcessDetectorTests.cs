@@ -5,11 +5,11 @@ namespace PCMonitorLite.Tests;
 public sealed class GameProcessDetectorTests
 {
     [Theory]
-    [InlineData(123, 123, "cs2", true)]
+    [InlineData(123, 123u, "cs2", true)]
     [InlineData(123, 123, "RDR2", true)]
-    [InlineData(123, 456, "cs2", false)]
+    [InlineData(123, 456u, "cs2", false)]
     [InlineData(123, 123, "not-a-game", false)]
-    [InlineData(0, 0, "cs2", false)]
+    [InlineData(0, 0u, "cs2", false)]
     [InlineData(123, 123, "", false)]
     public void IsForegroundGame_RequiresKnownForegroundProcess(
         int processId,
