@@ -104,20 +104,24 @@ public static class GameProcessDetector
         }
     }
 
-    private static void AddDirectory(HashSet<string> directories, string? path)
+    private static bool AddDirectory(HashSet<string> directories, string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
-            return;
+            return false;
 
         try
         {
             string fullPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"')));
-            if (Directory.Exists(fullPath))
-                directories.Add(Path.TrimEndingDirectorySeparator(fullPath));
+            if (!Directory.Exists(fullPath))
+                return false;
+
+            directories.Add(Path.TrimEndingDirectorySeparator(fullPath));
+            return true;
         }
         catch
         {
             // Invalid or inaccessible launcher metadata must not break game detection.
+            return false;
         }
     }
 
@@ -252,7 +256,10 @@ public static class GameProcessDetector
 
                             if (IsSupportedPublisher(publisher, displayName, subKeyPath)
                                 && !IsLauncherApplication(displayName))
-                                AddDirectory(directories, installLocation ?? gameInstall);
+                            {
+                                if (!AddDirectory(directories, installLocation))
+                                    AddDirectory(directories, gameInstall);
+                            }
                         }
                         catch { }
                     }
