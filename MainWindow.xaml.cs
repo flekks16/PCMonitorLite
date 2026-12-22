@@ -1250,6 +1250,18 @@ public partial class MainWindow : Window
 
         try
         {
+            // Finish an in-flight ping before closing the writer so its final
+            // telemetry samples cannot race with queue completion.
+            if(_networkPingTask is not null)
+                await _networkPingTask;
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Network ping shutdown wait failed: "+ex);
+        }
+
+        try
+        {
             if(_telemetryWriter is not null)
                 await _telemetryWriter.DisposeAsync();
         }
