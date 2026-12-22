@@ -145,6 +145,37 @@ public sealed class SqliteTelemetryStoreTests
         Assert.Empty(samples);
     }
 
+    [Fact]
+    public async Task SaveBatch_DatabaseConstraintFailure_RollsBackEntireBatch()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var timestamp = DateTimeOffset.UtcNow;
+        var firstMetric = new TelemetryMetricDefinition(
+            "test/first", "shared-key", "Test", "First metric", "unit");
+        var conflictingMetric = new TelemetryMetricDefinition(
+            "test/second", "shared-key", "Test", "Second metric", "unit");
+        var batch = new[]
+        {
+            new TelemetryWrite(firstMetric,
+                new TelemetrySample(timestamp, 1, TelemetryValueStatus.Available)),
+            new TelemetryWrite(conflictingMetric,
+                new TelemetrySample(timestamp, 2, TelemetryValueStatus.Available))
+        };
+
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(
+            () => store.SaveBatchAsync(batch));
+
+        var definitions = await store.ReadMetricDefinitionsAsync();
+        Assert.Empty(definitions);
+        var samples = await store.ReadSamplesAsync(
+            firstMetric.MetricId, timestamp.AddMinutes(-1), timestamp.AddMinutes(1));
+        Assert.Empty(samples);
+    }
+
     private static string CreateTempDirectory()
     {
         string path = Path.Combine(Path.GetTempPath(), "PCMonitorLite.Tests", Guid.NewGuid().ToString("N"));
