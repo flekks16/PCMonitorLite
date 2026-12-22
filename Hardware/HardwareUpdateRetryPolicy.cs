@@ -14,6 +14,19 @@ public sealed class HardwareUpdateRetryPolicy<TKey> where TKey : class
     private readonly object _sync = new();
     private readonly Dictionary<TKey, RetryState> _states = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>Removes retry state for hardware instances no longer present in the live hardware tree.</summary>
+    public void RetainOnly(IEnumerable<TKey> activeHardware)
+    {
+        ArgumentNullException.ThrowIfNull(activeHardware);
+        var active = new HashSet<TKey>(activeHardware, ReferenceEqualityComparer.Instance);
+        lock (_sync)
+        {
+            foreach (var hardware in _states.Keys.ToArray())
+                if (!active.Contains(hardware))
+                    _states.Remove(hardware);
+        }
+    }
+
     public bool ShouldAttempt(TKey hardware, DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(hardware);
