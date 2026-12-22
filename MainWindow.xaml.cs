@@ -790,10 +790,15 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var key=Registry.CurrentUser.CreateSubKey(@"Software\flekks");
+            // Startup only reads the saved preference; do not request registry write access.
+            using var key=Registry.CurrentUser.OpenSubKey(@"Software\flekks",false);
             _selectedAdapterId=key?.GetValue("NetworkAdapterId") as string;
         }
-        catch { _selectedAdapterId=null; }
+        catch(Exception ex)
+        {
+            _selectedAdapterId=null;
+            Debug.WriteLine("Network adapter preference could not be read: "+ex);
+        }
         _networkSelectionVersion++;
     }
 
