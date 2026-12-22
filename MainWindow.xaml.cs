@@ -1420,7 +1420,7 @@ public partial class MainWindow : Window
                 ||sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase))
                 return sensor;
         }
-        return firstMatch;
+        return preferredName is null?firstMatch:null;
     }
     private static float? Find(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? name=null)
     {
@@ -1437,7 +1437,7 @@ public partial class MainWindow : Window
             if(name is null||sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
                 return sensor.Value;
         }
-        return firstMatch?.Value;
+        return name is null?firstMatch?.Value:null;
     }
     private static string FmtCapacity(double gigabytes)=>gigabytes>=1024?$"{gigabytes/1024:0.00} ТБ":$"{gigabytes:0.0} ГБ";
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
