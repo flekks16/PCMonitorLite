@@ -1343,6 +1343,15 @@ public partial class MainWindow : Window
     }
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
+    private static IEnumerable<IHardware> EnumerateHardware(IEnumerable<IHardware> hardware)
+    {
+        foreach(var device in hardware)
+        {
+            yield return device;
+            foreach(var child in EnumerateHardware(device.SubHardware))
+                yield return child;
+        }
+    }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
     private static IEnumerable<(IHardware? Hardware,ISensor Sensor)> EnumerateStorageSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed)
     {
