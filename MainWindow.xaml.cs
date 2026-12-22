@@ -81,6 +81,8 @@ public partial class MainWindow : Window
     [DllImport("iphlpapi.dll", SetLastError=true)] private static extern uint GetBestInterface(uint dwDestAddr,out uint pdwBestIfIndex);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hWnd,int id,uint fsModifiers,uint vk);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool UnregisterHotKey(IntPtr hWnd,int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",SetLastError=true)] private static extern uint GetWindowThreadProcessId(IntPtr hWnd,out uint processId);
 
     public MainWindow()
     {
@@ -1154,6 +1156,13 @@ public partial class MainWindow : Window
         }
     }
 
+    private static uint GetForegroundProcessId(IntPtr foregroundWindow)
+    {
+        if(foregroundWindow==IntPtr.Zero)return 0;
+        GetWindowThreadProcessId(foregroundWindow,out uint processId);
+        return processId;
+    }
+
     private static ProcessSnapshot CollectProcessSnapshot(
         IReadOnlyDictionary<int,TimeSpan> previousCpuTimes,
         DateTime previousObservedAt)
@@ -1166,6 +1175,10 @@ public partial class MainWindow : Window
             processes=Process.GetProcesses();
             var currentCpuTimes=new Dictionary<int,TimeSpan>();
             var activeProcesses=new List<ProcRow>();
+            IntPtr foregroundWindow=GetForegroundWindow();
+            uint foregroundProcessId=foregroundWindow==IntPtr.Zero
+                ?0
+                :GetForegroundProcessId(foregroundWindow);
             bool gameRunning=false;
 
             foreach(var process in processes)
@@ -1174,7 +1187,9 @@ public partial class MainWindow : Window
                 {
                     int processId=process.Id;
                     string processName=process.ProcessName;
-                    if(GameProcessNames.Contains(processName))
+                    // Game-only means the recognized game is the foreground application,
+                    // not merely running in the background while the user is in another app.
+                    if((uint)processId==foregroundProcessId&&GameProcessNames.Contains(processName))
                         gameRunning=true;
 
                     TimeSpan totalCpuTime=process.TotalProcessorTime;
