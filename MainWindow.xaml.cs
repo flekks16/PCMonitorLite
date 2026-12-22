@@ -123,35 +123,50 @@ public partial class MainWindow : Window
             UpdateNetwork();
             var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
             var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
+            DateTime fanObservedAt=DateTime.UtcNow;
             foreach(var item in fanSensors)
             {
                 string key=item.Sensor.Identifier.ToString();
                 double? rpm=item.Sensor.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
                 currentFans[key]=($"{item.Type} · {item.Sensor.Name}",rpm);
-                if(!_fanChannels.ContainsKey(key))
+                if(!_fanChannels.TryGetValue(key,out var view))
                 {
-                    var view=new FanChannelView();
-                    view.Name=currentFans[key].Name;
-                    FanChannelsPanel.Children.Add(view.Container);
+                    view=new FanChannelView();
                     _fanChannels[key]=view;
                 }
+                view.Name=currentFans[key].Name;
+                view.LastSeenUtc=fanObservedAt;
             }
+            int activeFanChannels=0,unavailableFanChannels=0;
             foreach(var entry in _fanChannels)
             {
-                bool available=currentFans.TryGetValue(entry.Key,out var current)&&current.Rpm.HasValue;
-                entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} RPM":$"{entry.Value.Name} · Н/Д";
+                bool present=currentFans.TryGetValue(entry.Key,out var current);
+                bool available=present&&current.Rpm.HasValue;
+                entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} RPM":present?$"{current.Name}: Н/Д":$"{entry.Value.Name} · Н/Д";
                 entry.Value.History.Enqueue(available?current.Rpm:null);
                 while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
                 DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
+
+                bool unavailable=entry.Value.LastSeenUtc.HasValue&&(fanObservedAt-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
+                if(unavailable) unavailableFanChannels++;
+                else activeFanChannels++;
             }
-            if(_fanChannels.Count==0)
+            FanChannelsPanel.Children.Clear();
+            UnavailableFanChannelsPanel.Children.Clear();
+            foreach(var entry in _fanChannels)
             {
-                FanChannelsPanel.Children.Clear();
-                FanChannelsPanel.Children.Add(new TextBlock{Text="Обороты не получены",Foreground=(Brush)FindResource("MutedBrush"),TextWrapping=TextWrapping.Wrap});
-                FanAvailability.Text="Датчики оборотов не обнаружены. Это не доказывает неисправность вентиляторов.";
+                bool unavailable=entry.Value.LastSeenUtc.HasValue&&(fanObservedAt-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
+                if(unavailable) UnavailableFanChannelsPanel.Children.Add(entry.Value.Container);
+                else FanChannelsPanel.Children.Add(entry.Value.Container);
             }
+            if(activeFanChannels==0)
+                FanChannelsPanel.Children.Add(new TextBlock{Text="Нет активных каналов оборотов",Foreground=(Brush)FindResource("MutedBrush"),TextWrapping=TextWrapping.Wrap});
+            UnavailableFansExpander.Header=$"Недоступные каналы ({unavailableFanChannels})";
+            UnavailableFansExpander.Visibility=unavailableFanChannels>0?Visibility.Visible:Visibility.Collapsed;
+            if(_fanChannels.Count==0)
+                FanAvailability.Text="Датчики оборотов не обнаружены. Это не доказывает неисправность вентиляторов.";
             else
-                FanAvailability.Text=$"Отдельные каналы: {_fanChannels.Count}. Недоступные показания отображаются как Н/Д.";
+                FanAvailability.Text=$"Активные каналы: {activeFanChannels}. Недоступные более 30 секунд: {unavailableFanChannels}.";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
@@ -368,6 +383,7 @@ public partial class MainWindow : Window
         public Canvas Graph { get; }=new(){Height=22,Margin=new Thickness(0,1,0,3),ClipToBounds=true};
         public Queue<double?> History { get; }=new();
         public string Name { get; set; }="";
+        public DateTime? LastSeenUtc { get; set; }
         public FanChannelView()
         {
             Container.Children.Add(Label);
