@@ -61,7 +61,8 @@ public partial class MainWindow : Window
     private IntPtr WndProc(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp,ref bool handled) { if(msg==WmHotkey && wp.ToInt32()==HotkeyId) { ToggleOverlay(); handled=true; } return IntPtr.Zero; }
     private void RefreshButton_Click(object s,RoutedEventArgs e)=>UpdateReadings();
     private void OverlayButton_Click(object s,RoutedEventArgs e)=>ToggleOverlay();
-    private void ToggleOverlay() { if(_overlay?.IsVisible==true) { _overlay.Hide(); OverlayButton.Content="Оверлей · F10"; return; } if(_overlay is null) { _overlay=new OverlayWindow(); _overlay.Closed+=(_,_)=>{_overlay=null;OverlayButton.Content="Оверлей · F10";}; } _overlay.SetOpacity(OpacitySlider.Value/100d); _overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); _overlay.Show(); OverlayButton.Content="Скрыть · F10"; }
+    private OverlayWindow EnsureOverlay() { if(_overlay is null) { _overlay=new OverlayWindow(); _overlay.Closed+=(_,_)=>{_overlay=null;OverlayButton.Content="Оверлей · F10";}; } return _overlay; }
+    private void ToggleOverlay() { if(_overlay?.IsVisible==true) { _overlay.Hide(); OverlayButton.Content="Оверлей · F10"; return; } var overlay=EnsureOverlay(); overlay.SetOpacity(OpacitySlider.Value/100d); overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); overlay.Show(); OverlayButton.Content="Скрыть · F10"; }
 
     private void UpdateReadings()
     {
@@ -128,8 +129,23 @@ public partial class MainWindow : Window
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),$"{used:0.0}G",vram.HasValue?FmtData(vram):"Н/Д");
-            if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
-            if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
+            if(GameOnlyCheck.IsChecked==true)
+            {
+                bool gameRunning=IsGameRunning();
+                if(gameRunning && _overlay?.IsVisible!=true)
+                {
+                    var overlay=EnsureOverlay();
+                    overlay.SetOpacity(OpacitySlider.Value/100d);
+                    overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true);
+                    overlay.Show();
+                    OverlayButton.Content="Скрыть · F10";
+                }
+                else if(!gameRunning && _overlay?.IsVisible==true)
+                {
+                    _overlay.Hide();
+                    OverlayButton.Content="Оверлей · F10";
+                }
+            }
             StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика";
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
