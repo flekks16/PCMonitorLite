@@ -1163,11 +1163,13 @@ public partial class MainWindow : Window
     private void DrawNetworkHistory()
     {
         NetworkMiniHistory.Children.Clear();
-        var samples=_networkHistory.ToArray();
-        if(samples.Length<2||NetworkMiniHistory.ActualWidth<2||NetworkMiniHistory.ActualHeight<2)return;
+        int count=_networkHistory.Count;
+        if(count<2||NetworkMiniHistory.ActualWidth<2||NetworkMiniHistory.ActualHeight<2)return;
 
+        // The history is already bounded. Enumerate the queue directly instead of
+        // allocating a new 90-element array on every network refresh.
         double max=0;
-        foreach(var sample in samples)
+        foreach(var sample in _networkHistory)
         {
             if(sample.Down.HasValue&&double.IsFinite(sample.Down.Value))
                 max=Math.Max(max,sample.Down.Value);
@@ -1176,25 +1178,39 @@ public partial class MainWindow : Window
         }
         if(max<=0)return;
 
-        DrawNetworkSeries(samples,true,Brushes.MediumPurple,max);
-        DrawNetworkSeries(samples,false,Brushes.Plum,max);
+        DrawNetworkSeries(_networkHistory,true,Brushes.MediumPurple,max,count);
+        DrawNetworkSeries(_networkHistory,false,Brushes.Plum,max,count);
     }
 
     private void DrawNetworkSeries(
-        IReadOnlyList<(double? Down,double? Up)> samples,
+        Queue<(double? Down,double? Up)> samples,
         bool download,
         Brush brush,
-        double max)
+        double max,
+        int count)
     {
         Polyline? segment=null;
-        for(int i=0;i<samples.Count;i++)
+        int index=0;
+        foreach(var sample in samples)
         {
-            double? value=download?samples[i].Down:samples[i].Up;
-            if(!value.HasValue||!double.IsFinite(value.Value)){segment=null;continue;}
-            if(segment is null){segment=new Polyline{Stroke=brush,StrokeThickness=1.4,Opacity=.9};NetworkMiniHistory.Children.Add(segment);}
-            double px=i/(double)Math.Max(1,samples.Count-1)*NetworkMiniHistory.ActualWidth;
+            double? value=download?sample.Down:sample.Up;
+            if(!value.HasValue||!double.IsFinite(value.Value))
+            {
+                segment=null;
+                index++;
+                continue;
+            }
+
+            if(segment is null)
+            {
+                segment=new Polyline{Stroke=brush,StrokeThickness=1.4,Opacity=.9};
+                NetworkMiniHistory.Children.Add(segment);
+            }
+
+            double px=index/(double)Math.Max(1,count-1)*NetworkMiniHistory.ActualWidth;
             double py=NetworkMiniHistory.ActualHeight-Math.Clamp(value.Value/max,0,1)*NetworkMiniHistory.ActualHeight;
             segment.Points.Add(new Point(px,py));
+            index++;
         }
     }
 
