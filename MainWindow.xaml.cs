@@ -20,10 +20,6 @@ namespace PCMonitorLite;
 public partial class MainWindow : Window
 {
     private const int HotkeyId = 0x50434D; private const uint ModNoRepeat = 0x4000; private const uint VkF10 = 0x79; private const int WmHotkey = 0x0312;
-    private static readonly HashSet<string> GameProcessNames=new(StringComparer.OrdinalIgnoreCase)
-    {
-        "cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"
-    };
     private readonly HardwareMonitorService _hardwareMonitor=new();
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
@@ -1125,7 +1121,12 @@ public partial class MainWindow : Window
     {
         canvas.Children.Clear();
         if(values.Length<2||canvas.ActualWidth<2||canvas.ActualHeight<2)return;
-        double max=values.Where(v=>v.HasValue&&double.IsFinite(v.Value)).Select(v=>v!.Value).DefaultIfEmpty(0).Max();
+        double max=0;
+        foreach(double? value in values)
+        {
+            if(value.HasValue&&double.IsFinite(value.Value))
+                max=Math.Max(max,value.Value);
+        }
         if(max<=0)return;
         Polyline? segment=null;
         for(int i=0;i<values.Length;i++)
@@ -1203,7 +1204,7 @@ public partial class MainWindow : Window
                     string processName=process.ProcessName;
                     // Game-only means the recognized game is the foreground application,
                     // not merely running in the background while the user is in another app.
-                    if((uint)processId==foregroundProcessId&&GameProcessNames.Contains(processName))
+                    if(GameProcessDetector.IsForegroundGame(processId,foregroundProcessId,processName))
                         gameRunning=true;
 
                     TimeSpan totalCpuTime=process.TotalProcessorTime;
