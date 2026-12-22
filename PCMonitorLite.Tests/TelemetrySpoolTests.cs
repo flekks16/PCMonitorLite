@@ -183,7 +183,7 @@ public sealed class TelemetrySpoolTests
     public async Task Writer_AttachesSpoolAfterStartupAndUsesItForLaterFailures()
     {
         string directory = CreateTempDirectory();
-        var store = new SwitchableTelemetryStore { FailWrites = true };
+        var store = new SwitchableTelemetryStore();
         var writer = new TelemetryWriter(
             store,
             queueCapacity: 4,
@@ -191,20 +191,28 @@ public sealed class TelemetrySpoolTests
             recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
         var spool = new TelemetrySpool(Path.Combine(directory, "spool"));
 
+        // The writer is already running and has successfully written before a spool exists.
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("before-spool-attachment")));
+        await WaitUntilAsync(() => store.SavedMetricIds.Count == 1);
+
         Assert.True(writer.TryAttachSpool(spool));
         Assert.False(writer.TryAttachSpool(new TelemetrySpool(Path.Combine(directory, "second-spool"))));
 
+        // A later SQLite failure must now be durably preserved by the newly attached spool.
+        store.FailWrites = true;
         Assert.True(writer.TryEnqueueBatch(CreateBatch("stored-after-attach")));
         await WaitUntilAsync(() => spool.PendingBatchCount == 1);
 
         store.FailWrites = false;
         await Task.Delay(30);
         Assert.True(writer.TryEnqueueBatch(CreateBatch("new-after-recovery")));
-        await WaitUntilAsync(() => spool.PendingBatchCount == 0 && store.SavedMetricIds.Count == 2);
+        await WaitUntilAsync(() => spool.PendingBatchCount == 0 && store.SavedMetricIds.Count == 3);
 
         await writer.DisposeAsync();
 
-        Assert.Equal(new[] { "stored-after-attach", "new-after-recovery" }, store.SavedMetricIds);
+        Assert.Equal(
+            new[] { "before-spool-attachment", "stored-after-attach", "new-after-recovery" },
+            store.SavedMetricIds);
         Assert.Equal(0, writer.FailedSampleCount);
         await store.DisposeAsync();
     }
