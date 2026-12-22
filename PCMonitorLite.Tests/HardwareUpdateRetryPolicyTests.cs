@@ -34,6 +34,22 @@ public sealed class HardwareUpdateRetryPolicyTests
     }
 
     [Fact]
+    public void RepeatedFailure_IncreasesDelayAfterEachEligibleRetry()
+    {
+        var policy = new HardwareUpdateRetryPolicy<object>();
+        object hardware = new();
+        DateTimeOffset start = DateTimeOffset.UtcNow;
+
+        Assert.Equal(TimeSpan.FromSeconds(1), policy.RecordFailure(hardware, start));
+        Assert.False(policy.ShouldAttempt(hardware, start.AddMilliseconds(500)));
+        Assert.True(policy.ShouldAttempt(hardware, start.AddSeconds(1)));
+
+        Assert.Equal(TimeSpan.FromSeconds(2), policy.RecordFailure(hardware, start.AddSeconds(1)));
+        Assert.False(policy.ShouldAttempt(hardware, start.AddSeconds(2)));
+        Assert.True(policy.ShouldAttempt(hardware, start.AddSeconds(3)));
+    }
+
+    [Fact]
     public void Success_ResetsFailureCountAndRetrySchedule()
     {
         var policy = new HardwareUpdateRetryPolicy<object>();
