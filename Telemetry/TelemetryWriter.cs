@@ -105,9 +105,14 @@ public sealed class TelemetryWriter : IAsyncDisposable
         if (batch.Count == 0)
             return true;
 
-        var snapshot = batch
-            .Select(item => item.EventId == Guid.Empty ? item with { EventId = Guid.NewGuid() } : item)
-            .ToArray();
+        var snapshot = new TelemetryWrite[batch.Count];
+        int index = 0;
+        foreach (var item in batch)
+        {
+            snapshot[index++] = item.EventId == Guid.Empty
+                ? item with { EventId = Guid.NewGuid() }
+                : item;
+        }
 
         if (_queue.Writer.TryWrite(snapshot))
             return true;
