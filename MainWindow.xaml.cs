@@ -891,7 +891,7 @@ public partial class MainWindow : Window
     }
     private static ISensor? FindSensorForMetricId(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
     {
-        var matches=sensors.Where(x=>x.Type==hardwareType&&x.Sensor.SensorType==sensorType).ToList();
+        var matches=sensors.Where(x=>x.Type==hardwareType&&x.Sensor.SensorType==sensorType&&x.Sensor.Value.HasValue).ToList();
         if(preferredName is not null)
         {
             var preferred=matches.FirstOrDefault(x=>x.Sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase)).Sensor;
