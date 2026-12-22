@@ -681,8 +681,10 @@ public partial class MainWindow : Window
                     var gatewayTask=PingAddressAsync(gateway);
                     var internetTask=PingAddressAsync(IPAddress.Parse("1.1.1.1"));
                     await Task.WhenAll(gatewayTask,internetTask);
-                    string gatewayText=gateway is null?"Роутер Н/Д":gatewayTask.Result;
-                    PingText.Text=$"{gatewayText} · Интернет {internetTask.Result}";
+                    var gatewayResult=gatewayTask.Result;
+                    var internetResult=internetTask.Result;
+                    PingText.Text=$"{gatewayResult.DisplayText} · Интернет {internetResult.DisplayText}";
+                    EnqueuePingTelemetry(gatewayResult,internetResult);
                 }
                 finally { _pingPending=false; }
             }
@@ -699,16 +701,53 @@ public partial class MainWindow : Window
         }
     }
 
-    private static async Task<string> PingAddressAsync(IPAddress? address)
+    private void EnqueuePingTelemetry(PingResult gateway,PingResult internet)
     {
-        if(address is null)return "Н/Д";
+        var writer=_telemetryWriter;
+        if(writer is null)return;
+
+        string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
+        DateTimeOffset timestamp=DateTimeOffset.UtcNow;
+        var batch=new[]
+        {
+            CreatePingTelemetryWrite(
+                $"network/{adapterSuffix}/gateway_ping_ms",
+                "Сеть · задержка до роутера",
+                timestamp,
+                gateway),
+            CreatePingTelemetryWrite(
+                $"network/{adapterSuffix}/internet_ping_ms",
+                "Сеть · задержка до интернета",
+                timestamp,
+                internet)
+        };
+        writer.TryEnqueueBatch(batch);
+    }
+
+    private static TelemetryWrite CreatePingTelemetryWrite(
+        string metricId,string displayName,DateTimeOffset timestamp,PingResult result)
+    {
+        return new TelemetryWrite(
+            new TelemetryMetricDefinition(metricId,metricId,"network",displayName,"ms"),
+            new TelemetrySample(timestamp,result.RoundtripTimeMs,result.Status));
+    }
+
+    private static async Task<PingResult> PingAddressAsync(IPAddress? address)
+    {
+        if(address is null)
+            return new PingResult("Н/Д",null,TelemetryValueStatus.NotDetected);
         try
         {
             using var ping=new Ping();
             var reply=await ping.SendPingAsync(address,700);
-            return reply.Status==IPStatus.Success?$"{reply.RoundtripTime} ms":"тайм-аут";
+            return reply.Status==IPStatus.Success
+                ?new PingResult($"{reply.RoundtripTime} ms",reply.RoundtripTime,TelemetryValueStatus.Available)
+                :new PingResult("тайм-аут",null,TelemetryValueStatus.TemporarilyUnavailable);
         }
-        catch { return "ошибка"; }
+        catch
+        {
+            return new PingResult("ошибка",null,TelemetryValueStatus.TemporarilyUnavailable);
+        }
     }
 
     private void DrawNetworkHistory()
@@ -1074,5 +1113,6 @@ public partial class MainWindow : Window
     }
     private sealed record ProcRow(string Name,string Cpu);
     private sealed record NetworkAdapterOption(string Id,string Name);
+    private sealed record PingResult(string DisplayText,double? RoundtripTimeMs,TelemetryValueStatus Status);
 }
 internal sealed class UpdateVisitor:IVisitor { public HashSet<IHardware> FailedHardware { get; }=new(); public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){try{h.Update();}catch{FailedHardware.Add(h);return;}foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
