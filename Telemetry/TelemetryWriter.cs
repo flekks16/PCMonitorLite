@@ -13,6 +13,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
     private readonly Channel<IReadOnlyList<TelemetryWrite>> _queue;
     private readonly Task _workerTask;
     private readonly int _maxAttempts;
+    private readonly object _disposeLock = new();
+    private Task? _disposeTask;
     private long _droppedSampleCount;
     private long _failedSampleCount;
     private string? _lastError;
@@ -108,11 +110,18 @@ public sealed class TelemetryWriter : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        lock (_disposeLock)
+        {
+            _disposeTask ??= CompleteAndDrainAsync();
+            return new ValueTask(_disposeTask);
+        }
+    }
 
+    private async Task CompleteAndDrainAsync()
+    {
+        Interlocked.Exchange(ref _disposed, 1);
         _queue.Writer.TryComplete();
         await _workerTask.ConfigureAwait(false);
     }
