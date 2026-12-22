@@ -333,6 +333,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
         }
         else
         {
+            long failedBeforeSpooling = FailedSampleCount;
+            long spoolFailuresBefore = SpoolFailureCount;
             Task spoolTask = Task.Run(() =>
             {
                 foreach (var batch in pendingBatches)
@@ -342,6 +344,10 @@ public sealed class TelemetryWriter : IAsyncDisposable
             try
             {
                 await spoolTask.WaitAsync(emergencySpoolTimeout).ConfigureAwait(false);
+                spoolCompleted = FailedSampleCount == failedBeforeSpooling
+                    && SpoolFailureCount == spoolFailuresBefore;
+                if (!spoolCompleted)
+                    Volatile.Write(ref _lastError, "One or more telemetry batches could not be preserved in the emergency spool.");
             }
             catch (TimeoutException)
             {
