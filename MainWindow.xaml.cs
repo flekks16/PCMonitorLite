@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,(string Name,double? Rpm)> _currentFanReadings=new(StringComparer.Ordinal);
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
@@ -379,18 +380,25 @@ public partial class MainWindow : Window
             float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used");
             float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
-            var storageSensors=sensors.Where(x=>x.HardwareType==HardwareType.Storage).ToList();
-            var diskTemperatureSource=storageSensors.FirstOrDefault(x=>
-                x.SensorType==SensorType.Temperature
-                &&x.Value.HasValue
-                &&float.IsFinite(x.Value.Value));
+            HardwareSensorSnapshot? diskTemperatureSource=null;
+            HardwareSensorSnapshot? wearSensorSource=null;
+            foreach(var sensor in sensors)
+            {
+                if(sensor.HardwareType!=HardwareType.Storage
+                    ||!sensor.Value.HasValue
+                    ||!float.IsFinite(sensor.Value.Value))
+                    continue;
+                if(diskTemperatureSource is null&&sensor.SensorType==SensorType.Temperature)
+                    diskTemperatureSource=sensor;
+                if(wearSensorSource is null
+                    &&sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
+                    &&sensor.Value.Value>=0
+                    &&sensor.Value.Value<=100)
+                    wearSensorSource=sensor;
+                if(diskTemperatureSource is not null&&wearSensorSource is not null)
+                    break;
+            }
             float? diskT=diskTemperatureSource?.Value;
-            var wearSensorSource=storageSensors.FirstOrDefault(x=>
-                x.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
-                &&x.Value.HasValue
-                &&float.IsFinite(x.Value.Value)
-                &&x.Value.Value>=0
-                &&x.Value.Value<=100);
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
@@ -449,10 +457,13 @@ public partial class MainWindow : Window
             }
             UpdateNetwork();
             EnqueueTelemetrySnapshot(sensors,hardwareSnapshot,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal,driveSnapshot);
-            var fanSensors=sensors.Where(x=>x.SensorType==SensorType.Fan).ToList();
-            var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
+            var currentFans=_currentFanReadings;
+            currentFans.Clear();
             DateTime fanNowUtc=DateTime.UtcNow;
-            foreach(var item in fanSensors)
+            foreach(var item in sensors)
+            {
+                if(item.SensorType!=SensorType.Fan)
+                    continue;
             {
                 string key=item.MetricId;
                 double? rpm=!item.UpdateFailed&&item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
@@ -1145,28 +1156,34 @@ public partial class MainWindow : Window
             }
         }
     }
-    private static string FormatExtraSensors(IReadOnlyList<HardwareSensorSnapshot> sensors,params HardwareType[] hardwareTypes)
+    private static string FormatExtraSensors(
+        IReadOnlyList<HardwareSensorSnapshot> sensors,
+        HardwareType hardwareType,
+        HardwareType? secondaryHardwareType=null)
     {
-        var items=sensors
-            .Where(x=>hardwareTypes.Contains(x.HardwareType)
-                && !x.UpdateFailed
-                && x.Value.HasValue
-                && float.IsFinite(x.Value.Value)
-                && x.SensorType is SensorType.Temperature or SensorType.Clock or SensorType.Power)
-            .Select(x=>
+        var items=new List<string>(8);
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var sensor in sensors)
+        {
+            if((sensor.HardwareType!=hardwareType&&sensor.HardwareType!=secondaryHardwareType)
+                ||sensor.UpdateFailed
+                ||!sensor.Value.HasValue
+                ||!float.IsFinite(sensor.Value.Value)
+                ||sensor.SensorType is not (SensorType.Temperature or SensorType.Clock or SensorType.Power))
+                continue;
+            string unit=sensor.SensorType switch
             {
-                string unit=x.SensorType switch
-                {
-                    SensorType.Temperature=>"°C",
-                    SensorType.Clock=>"МГц",
-                    SensorType.Power=>"Вт",
-                    _=>string.Empty
-                };
-                return $"{x.Name}: {x.Value:0.0} {unit}";
-            })
-            .Distinct()
-            .Take(8)
-            .ToList();
+                SensorType.Temperature=>"°C",
+                SensorType.Clock=>"МГц",
+                SensorType.Power=>"Вт",
+                _=>string.Empty
+            };
+            string item=$"{sensor.Name}: {sensor.Value:0.0} {unit}";
+            if(seen.Add(item))
+                items.Add(item);
+            if(items.Count==8)
+                break;
+        }
         return items.Count>0?string.Join(Environment.NewLine,items):"Дополнительные датчики не предоставлены оборудованием.";
     }
 
@@ -1389,25 +1406,38 @@ public partial class MainWindow : Window
     }
     private static HardwareSensorSnapshot? FindSensorForMetricId(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
     {
-        var matches=sensors.Where(x=>x.HardwareType==hardwareType
-            &&x.SensorType==sensorType
-            &&!x.UpdateFailed
-            &&x.Value.HasValue
-            &&float.IsFinite(x.Value.Value)).ToList();
-        if(preferredName is not null)
-            return matches.FirstOrDefault(x=>x.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase));
-        return matches.FirstOrDefault();
+        HardwareSensorSnapshot? firstMatch=null;
+        foreach(var sensor in sensors)
+        {
+            if(sensor.HardwareType!=hardwareType
+                ||sensor.SensorType!=sensorType
+                ||sensor.UpdateFailed
+                ||!sensor.Value.HasValue
+                ||!float.IsFinite(sensor.Value.Value))
+                continue;
+            firstMatch??=sensor;
+            if(preferredName is null
+                ||sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase))
+                return sensor;
+        }
+        return firstMatch;
     }
     private static float? Find(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? name=null)
     {
-        var matches=sensors.Where(x=>x.HardwareType==hardwareType
-            &&x.SensorType==sensorType
-            &&!x.UpdateFailed
-            &&x.Value.HasValue
-            &&float.IsFinite(x.Value.Value)).ToList();
-        if(name is not null)
-            return matches.FirstOrDefault(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase))?.Value;
-        return matches.FirstOrDefault()?.Value;
+        HardwareSensorSnapshot? firstMatch=null;
+        foreach(var sensor in sensors)
+        {
+            if(sensor.HardwareType!=hardwareType
+                ||sensor.SensorType!=sensorType
+                ||sensor.UpdateFailed
+                ||!sensor.Value.HasValue
+                ||!float.IsFinite(sensor.Value.Value))
+                continue;
+            firstMatch??=sensor;
+            if(name is null||sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
+                return sensor.Value;
+        }
+        return firstMatch?.Value;
     }
     private static string FmtCapacity(double gigabytes)=>gigabytes>=1024?$"{gigabytes/1024:0.00} ТБ":$"{gigabytes:0.0} ГБ";
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
