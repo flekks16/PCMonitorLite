@@ -13,13 +13,28 @@ public sealed class GameProcessDetectorTests
     [InlineData(0, 0u, "cs2", false)]
     [InlineData(123, 123u, "", false)]
     public void IsForegroundGame_RequiresKnownForegroundProcess(
-        int processId,
-        uint foregroundProcessId,
-        string processName,
-        bool expected)
+        int processId, uint foregroundProcessId, string processName, bool expected)
     {
-        Assert.Equal(
-            expected,
+        Assert.Equal(expected,
             GameProcessDetector.IsForegroundGame(processId, foregroundProcessId, processName));
+    }
+
+    [Fact]
+    public void IsForegroundGame_RecognizesSteamGameByInstalledDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "flekks-game-detector-tests");
+        string gameDirectory = Path.Combine(root, "steamapps", "common", "Example Game");
+        string executable = Path.Combine(gameDirectory, "Game.exe");
+
+        Assert.True(GameProcessDetector.IsPathWithinDirectory(executable, gameDirectory));
+        Assert.False(GameProcessDetector.IsPathWithinDirectory(
+            Path.Combine(root, "steamapps", "common", "Another Game", "Game.exe"), gameDirectory));
+    }
+
+    [Fact]
+    public void IsForegroundGame_DoesNotTreatNonForegroundProcessAsGameEvenWithPath()
+    {
+        Assert.False(GameProcessDetector.IsForegroundGame(
+            123, 456, "unknown", @"C:\Steam\steamapps\common\Example\Game.exe"));
     }
 }
