@@ -78,7 +78,6 @@ internal sealed class HardwareMonitorService
                 // Construct and use each Computer instance exclusively on this worker.
                 _computer=new Computer
                 {
-                    IsMotherboardEnabled=true,
                     IsCpuEnabled=true,
                     IsGpuEnabled=true,
                     IsMemoryEnabled=true,
@@ -90,20 +89,20 @@ internal sealed class HardwareMonitorService
                 if(cancellationToken.IsCancellationRequested)
                     break;
 
+                _computer.Open();
+
+                // Initialize motherboard/Super I/O sensors only after core hardware groups are
+                // already running. A board-controller failure must never take CPU/GPU telemetry down.
                 try
                 {
-                    _computer.Open();
+                    _computer.IsMotherboardEnabled=true;
                 }
-                catch(Exception motherboardInitializationError) when(
-                    _computer.IsMotherboardEnabled && !cancellationToken.IsCancellationRequested)
+                catch(Exception motherboardInitializationError)
                 {
-                    // Motherboard/Super I/O access is optional. If its driver or controller is
-                    // unavailable, retry without that category so CPU/GPU/RAM telemetry survives.
                     Debug.WriteLine(
-                        "Motherboard sensor initialization failed; retrying without motherboard sensors. "
+                        "Motherboard sensor initialization failed; continuing without motherboard sensors. "
                         +motherboardInitializationError);
                     _computer.IsMotherboardEnabled=false;
-                    _computer.Open();
                 }
 
                 consecutiveInitializationFailures=0;
