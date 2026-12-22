@@ -68,6 +68,16 @@ public sealed class SqliteTelemetryStoreTests
         Assert.Equal(updatedMetric.Component, restored.Component);
         Assert.Equal(updatedMetric.DisplayName, restored.DisplayName);
         Assert.Equal(updatedMetric.Unit, restored.Unit);
+
+        var samples = await reopenedStore.ReadSamplesAsync(
+            updatedMetric.MetricId,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(55, samples[0].Value);
+        Assert.Equal(56, samples[1].Value);
+        Assert.All(samples, sample => Assert.Equal(TelemetryValueStatus.Available, sample.Status));
     }
 
     [Fact]
