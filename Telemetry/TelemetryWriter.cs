@@ -88,6 +88,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
         lock (_disposeLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_shutdownTask is not null)
+                return false;
             return Interlocked.CompareExchange(ref _spool, spool, null) is null;
         }
     }
