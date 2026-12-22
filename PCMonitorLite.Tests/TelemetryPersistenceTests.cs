@@ -6,6 +6,59 @@ namespace PCMonitorLite.Tests;
 public sealed class SqliteTelemetryStoreTests
 {
     [Fact]
+    public async Task SaveBatch_UnchangedMetricMetadata_DoesNotIssueRedundantUpdates()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = databasePath }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE DefinitionUpdateAudit (UpdateCount INTEGER NOT NULL);
+                INSERT INTO DefinitionUpdateAudit VALUES (0);
+                CREATE TRIGGER CountMetricDefinitionUpdates
+                AFTER UPDATE ON MetricDefinitions
+                BEGIN
+                    UPDATE DefinitionUpdateAudit SET UpdateCount = UpdateCount + 1;
+                END;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var metric = new TelemetryMetricDefinition(
+            "cpu/package/temp", "cpu/package/temp", "CPU", "CPU Package", "°C");
+        var start = DateTimeOffset.UtcNow;
+
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start, 50, TelemetryValueStatus.Available))
+        });
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(1), 51, TelemetryValueStatus.Available))
+        });
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric with { DisplayName = "CPU Package Temperature" },
+                new TelemetrySample(start.AddSeconds(2), 52, TelemetryValueStatus.Available))
+        });
+
+        await using var auditConnection = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
+        await auditConnection.OpenAsync();
+        await using var auditCommand = auditConnection.CreateCommand();
+        auditCommand.CommandText = "SELECT UpdateCount FROM DefinitionUpdateAudit;";
+        long updates = (long)(await auditCommand.ExecuteScalarAsync())!;
+
+        Assert.Equal(1, updates);
+    }
+
+    [Fact]
     public async Task SaveAndReadBatch_PreservesValuesNullStatusesAndOrder()
     {
         string directory = CreateTempDirectory();
