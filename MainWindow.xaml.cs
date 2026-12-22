@@ -131,6 +131,7 @@ public partial class MainWindow : Window
                 if(!_fanChannels.ContainsKey(key))
                 {
                     var view=new FanChannelView();
+                    view.Name=currentFans[key].Name;
                     FanChannelsPanel.Children.Add(view.Container);
                     _fanChannels[key]=view;
                 }
