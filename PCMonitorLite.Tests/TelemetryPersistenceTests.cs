@@ -81,6 +81,173 @@ public sealed class SqliteTelemetryStoreTests
     }
 
     [Fact]
+    public async Task SaveBatch_RepeatedUnavailableStatus_StoresSixtySecondHeartbeats()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "sensor/test", "sensor/test", "Test", "Test sensor", "unit");
+        var start = DateTimeOffset.UtcNow;
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start, null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(1), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(59), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(119), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(120), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await store.ReadSamplesAsync(metric.MetricId, start.AddSeconds(-1), start.AddSeconds(121));
+
+        Assert.Equal(new[]
+        {
+            start.ToUnixTimeMilliseconds(),
+            start.AddSeconds(60).ToUnixTimeMilliseconds(),
+            start.AddSeconds(120).ToUnixTimeMilliseconds()
+        }, samples.Select(sample => sample.TimestampUtc.ToUnixTimeMilliseconds()));
+        Assert.All(samples, sample => Assert.Equal(TelemetryValueStatus.NotDetected, sample.Status));
+    }
+
+    [Fact]
+    public async Task SaveBatch_StatusTransitionsAreImmediateAndAvailableSamplesAreNeverThrottled()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "sensor/transitions", "sensor/transitions", "Test", "Transition sensor", "unit");
+        var start = DateTimeOffset.UtcNow;
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start, null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(1), null, TelemetryValueStatus.UpdateFailed)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(2), null, TelemetryValueStatus.TemporarilyUnavailable)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(3), 10, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(4), 11, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(5), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(6), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await store.ReadSamplesAsync(metric.MetricId, start.AddSeconds(-1), start.AddSeconds(7));
+
+        Assert.Equal(6, samples.Count);
+        Assert.Equal(
+            new[]
+            {
+                TelemetryValueStatus.NotDetected,
+                TelemetryValueStatus.UpdateFailed,
+                TelemetryValueStatus.TemporarilyUnavailable,
+                TelemetryValueStatus.Available,
+                TelemetryValueStatus.Available,
+                TelemetryValueStatus.NotDetected
+            },
+            samples.Select(sample => sample.Status));
+        Assert.Equal(10, samples[3].Value);
+        Assert.Equal(11, samples[4].Value);
+    }
+
+    [Fact]
+    public async Task SaveBatch_AfterReopen_RestoresLastUnavailableState()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        var metric = new TelemetryMetricDefinition(
+            "sensor/restart", "sensor/restart", "Test", "Restart sensor", "unit");
+        var start = DateTimeOffset.UtcNow;
+
+        await using (var firstStore = new SqliteTelemetryStore(databasePath))
+        {
+            await firstStore.InitializeAsync();
+            await firstStore.SaveBatchAsync(new[]
+            {
+                new TelemetryWrite(metric, new TelemetrySample(start, null, TelemetryValueStatus.NotDetected))
+            });
+        }
+
+        await using var reopenedStore = new SqliteTelemetryStore(databasePath);
+        await reopenedStore.InitializeAsync();
+        await reopenedStore.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(30), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await reopenedStore.ReadSamplesAsync(metric.MetricId, start.AddSeconds(-1), start.AddSeconds(61));
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(start.ToUnixTimeMilliseconds(), samples[0].TimestampUtc.ToUnixTimeMilliseconds());
+        Assert.Equal(start.AddSeconds(60).ToUnixTimeMilliseconds(), samples[1].TimestampUtc.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public async Task SaveBatch_RolledBackTransaction_DoesNotAdvanceUnavailableHeartbeat()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var start = DateTimeOffset.UtcNow;
+        var metric = new TelemetryMetricDefinition(
+            "sensor/rollback", "sensor/rollback", "Test", "Rollback sensor", "unit");
+        var conflictingMetric = new TelemetryMetricDefinition(
+            "sensor/conflict", "occupied-key", "Test", "Conflicting sensor", "unit");
+        var existingMetric = new TelemetryMetricDefinition(
+            "sensor/existing", "occupied-key", "Test", "Existing sensor", "unit");
+
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start, null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(existingMetric, new TelemetrySample(start, 1, TelemetryValueStatus.Available))
+        });
+
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(conflictingMetric, new TelemetrySample(start.AddSeconds(60), 2, TelemetryValueStatus.Available))
+        }));
+
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await store.ReadSamplesAsync(metric.MetricId, start.AddSeconds(-1), start.AddSeconds(61));
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(start.AddSeconds(60).ToUnixTimeMilliseconds(), samples[1].TimestampUtc.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public async Task SaveBatch_UnavailableDeduplication_DoesNotChangeDatabaseSchemaVersion()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "sensor/schema", "sensor/schema", "Test", "Schema sensor", "unit");
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(DateTimeOffset.UtcNow, null, TelemetryValueStatus.Unsupported))
+        });
+
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version;";
+        Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
     public async Task DeleteSamplesBefore_RemovesOnlyOlderSamples()
     {
         string directory = CreateTempDirectory();
