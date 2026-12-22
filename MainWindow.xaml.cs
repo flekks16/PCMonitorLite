@@ -1244,8 +1244,8 @@ public partial class MainWindow : Window
                     TimeSpan totalCpuTime=process.TotalProcessorTime;
                     double cpuPercent=0;
                     if(previousCpuTimes.TryGetValue(processId,out var previousCpuTime))
-                        cpuPercent=(totalCpuTime-previousCpuTime).TotalMilliseconds
-                            /elapsedSeconds/Environment.ProcessorCount;
+                        cpuPercent=ProcessCpuCalculator.CalculatePercent(
+                            totalCpuTime,previousCpuTime,elapsedSeconds,Environment.ProcessorCount);
 
                     currentCpuTimes[processId]=totalCpuTime;
                     if(double.IsFinite(cpuPercent)&&cpuPercent>0.15)
