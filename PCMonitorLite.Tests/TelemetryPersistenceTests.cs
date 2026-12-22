@@ -1,0 +1,206 @@
+using PCMonitorLite.Telemetry;
+using Xunit;
+
+namespace PCMonitorLite.Tests;
+
+public sealed class SqliteTelemetryStoreTests
+{
+    [Fact]
+    public async Task SaveAndReadBatch_PreservesValuesNullStatusesAndOrder()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "cpu/package/temp", "cpu/package/temp", "CPU", "CPU Package", "°C");
+        var firstTime = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var secondTime = DateTimeOffset.UtcNow.AddSeconds(-1);
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(firstTime, 54.5, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(secondTime, null, TelemetryValueStatus.TemporarilyUnavailable))
+        });
+
+        var samples = await store.ReadSamplesAsync(
+            metric.MetricId, firstTime.AddSeconds(-1), secondTime.AddSeconds(1));
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(54.5, samples[0].Value);
+        Assert.Equal(TelemetryValueStatus.Available, samples[0].Status);
+        Assert.Null(samples[1].Value);
+        Assert.Equal(TelemetryValueStatus.TemporarilyUnavailable, samples[1].Status);
+        Assert.Equal(firstTime.ToUnixTimeMilliseconds(), samples[0].TimestampUtc.ToUnixTimeMilliseconds());
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
+    public async Task DeleteSamplesBefore_RemovesOnlyOlderSamples()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "system/ram/used", "system/ram/used", "Memory", "RAM used", "GB");
+        var oldTime = DateTimeOffset.UtcNow.AddHours(-2);
+        var recentTime = DateTimeOffset.UtcNow;
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(oldTime, 4, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(recentTime, 5, TelemetryValueStatus.Available))
+        });
+
+        int deleted = await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-1));
+        var remaining = await store.ReadSamplesAsync(metric.MetricId, oldTime.AddMinutes(-1), recentTime.AddMinutes(1));
+
+        Assert.Equal(1, deleted);
+        Assert.Single(remaining);
+        Assert.Equal(5, remaining[0].Value);
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
+    public async Task SaveBatch_InvalidNullStatus_IsRejectedWithoutPartialWrite()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "cpu/load", "cpu/load", "CPU", "CPU Load", "%");
+        var batch = new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(DateTimeOffset.UtcNow, 20, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(DateTimeOffset.UtcNow, null, TelemetryValueStatus.Available))
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() => store.SaveBatchAsync(batch));
+        var samples = await store.ReadSamplesAsync(metric.MetricId, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.Empty(samples);
+        Directory.Delete(directory, recursive: true);
+    }
+
+    private static string CreateTempDirectory()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "PCMonitorLite.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+}
+
+public sealed class TelemetryWriterTests
+{
+    [Fact]
+    public async Task DisposeAsync_DrainsAcceptedBatches()
+    {
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(store, queueCapacity: 2);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("first")));
+        await store.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("second")));
+
+        Task dispose = writer.DisposeAsync().AsTask();
+        store.ReleaseFirstWrite.TrySetResult();
+        await dispose;
+
+        Assert.Equal(2, store.SavedBatchCount);
+        Assert.Equal(0, writer.DroppedSampleCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryEnqueueBatch_WhenQueueIsFull_RejectsAndCountsWholeBatch()
+    {
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(store, queueCapacity: 1);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("first")));
+        await store.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("second")));
+        Assert.False(writer.TryEnqueueBatch(CreateBatch("third", count: 2)));
+        Assert.Equal(2, writer.DroppedSampleCount);
+
+        store.ReleaseFirstWrite.TrySetResult();
+        await writer.DisposeAsync();
+        Assert.Equal(2, store.SavedBatchCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Writer_RetriesTransientStoreFailures()
+    {
+        var store = new RetryTelemetryStore(failuresBeforeSuccess: 2);
+        var writer = new TelemetryWriter(store, queueCapacity: 2, maxAttempts: 3);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("retry")));
+        await writer.DisposeAsync();
+
+        Assert.Equal(3, store.AttemptCount);
+        Assert.Equal(0, writer.FailedSampleCount);
+        await store.DisposeAsync();
+    }
+
+    private static IReadOnlyCollection<TelemetryWrite> CreateBatch(string id, int count = 1)
+    {
+        return Enumerable.Range(0, count).Select(index =>
+        {
+            string metricId = $"{id}/{index}";
+            return new TelemetryWrite(
+                new TelemetryMetricDefinition(metricId, metricId, "Test", metricId, "unit"),
+                new TelemetrySample(DateTimeOffset.UtcNow, index + 1, TelemetryValueStatus.Available));
+        }).ToArray();
+    }
+
+    private sealed class BlockingTelemetryStore : ITelemetryStore
+    {
+        private int _savedBatchCount;
+        public TaskCompletionSource FirstWriteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseFirstWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int SavedBatchCount => Volatile.Read(ref _savedBatchCount);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public async Task SaveBatchAsync(IReadOnlyCollection<TelemetryWrite> batch, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _savedBatchCount) == 1)
+            {
+                FirstWriteStarted.TrySetResult();
+                await ReleaseFirstWrite.Task.WaitAsync(cancellationToken);
+            }
+        }
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+
+        public Task<int> DeleteSamplesBeforeAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RetryTelemetryStore(int failuresBeforeSuccess) : ITelemetryStore
+    {
+        private int _attemptCount;
+        public int AttemptCount => Volatile.Read(ref _attemptCount);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task SaveBatchAsync(IReadOnlyCollection<TelemetryWrite> batch, CancellationToken cancellationToken = default)
+        {
+            int attempt = Interlocked.Increment(ref _attemptCount);
+            if (attempt <= failuresBeforeSuccess)
+                throw new IOException("Simulated transient storage failure.");
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+
+        public Task<int> DeleteSamplesBeforeAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
