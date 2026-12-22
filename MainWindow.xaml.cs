@@ -148,7 +148,7 @@ public partial class MainWindow : Window
             VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
             if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
             DiskTemp.Text=FmtTemp(diskT);
-            var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed);
+            var drive=GetSystemDrive();
             if(drive is null)
             {
                 DiskInfo.Text="Логический том недоступен"; DiskUsageBar.Visibility=Visibility.Collapsed;
@@ -316,7 +316,7 @@ public partial class MainWindow : Window
 
         try
         {
-            var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed);
+            var drive=GetSystemDrive();
             if(drive is not null)
             {
                 double total=drive.TotalSize/1073741824d;
@@ -381,6 +381,16 @@ public partial class MainWindow : Window
             new TelemetryMetricDefinition(metricId,metricId,component,displayName,unit),
             new TelemetrySample(timestamp,
                 value.HasValue&&double.IsFinite(value.Value)?value:null,status)));
+    }
+
+    private static DriveInfo? GetSystemDrive()
+    {
+        string systemRoot=System.IO.Path.GetPathRoot(Environment.SystemDirectory)??string.Empty;
+        if(string.IsNullOrWhiteSpace(systemRoot))return null;
+        return DriveInfo.GetDrives().FirstOrDefault(d=>
+            d.IsReady
+            &&d.DriveType==DriveType.Fixed
+            &&string.Equals(d.Name,systemRoot,StringComparison.OrdinalIgnoreCase));
     }
 
     private static string GetTelemetryUnit(ISensor sensor)
