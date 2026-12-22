@@ -57,11 +57,11 @@ public partial class MainWindow : Window
 
         try
         {
-            string dataDirectory=Path.Combine(
+            string dataDirectory=System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "flekks","Data");
             Directory.CreateDirectory(dataDirectory);
-            string databasePath=Path.Combine(dataDirectory,"flekks.db");
+            string databasePath=System.IO.Path.Combine(dataDirectory,"flekks.db");
             var store=new SqliteTelemetryStore(databasePath);
             await store.InitializeAsync();
             _telemetryStore=store;
