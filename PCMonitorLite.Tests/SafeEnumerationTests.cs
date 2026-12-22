@@ -21,6 +21,7 @@ public sealed class SafeEnumerationTests
 
         Assert.False(result.IsComplete);
         Assert.Equal(new[]{7},result.Items);
+        Assert.IsType<InvalidOperationException>(result.Error);
     }
 
     [Fact]
@@ -30,6 +31,7 @@ public sealed class SafeEnumerationTests
 
         Assert.False(result.IsComplete);
         Assert.Empty(result.Items);
+        Assert.IsType<InvalidOperationException>(result.Error);
     }
 
     [Fact]
@@ -39,6 +41,7 @@ public sealed class SafeEnumerationTests
 
         Assert.False(result.IsComplete);
         Assert.Empty(result.Items);
+        Assert.IsType<InvalidOperationException>(result.Error);
     }
 
     private static IEnumerable<int> ThrowAfterFirstItem()
