@@ -85,6 +85,12 @@ public partial class MainWindow : Window
             if(_shutdownStarted)return;
             _historyRefreshTimer.Start();
         }
+        else
+        {
+            HistoryCanvas.Children.Clear();
+            _hasCachedPersistentHistory=false;
+            HistoryCaption.Text="История SQLite недоступна: не удалось инициализировать хранилище.";
+        }
     }
 
     private async Task InitializeTelemetryAsync()
@@ -809,6 +815,10 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             Debug.WriteLine("Persistent graph refresh failed: "+ex);
+            HistoryCanvas.Children.Clear();
+            _cachedCpuHistorySamples=Array.Empty<TelemetrySample>();
+            _cachedGpuHistorySamples=Array.Empty<TelemetrySample>();
+            _hasCachedPersistentHistory=false;
             HistoryCaption.Text="История SQLite временно недоступна";
         }
         finally
