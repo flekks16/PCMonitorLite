@@ -180,6 +180,49 @@ public sealed class TelemetrySpoolTests
 
 
     [Fact]
+    public async Task Writer_ReplayAfterCommitAcknowledgementFailure_DoesNotDuplicateSamples()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var sqliteStore = new SqliteTelemetryStore(databasePath);
+        await sqliteStore.InitializeAsync();
+
+        var store = new CommitThenFailOnceStore(sqliteStore);
+        var spool = new TelemetrySpool(Path.Combine(directory, "spool"));
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("committed-before-error")));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 1);
+
+        // The first SQLite transaction committed, but the caller received an error.
+        // Replaying the same EventId must not create a duplicate row.
+        store.FailAfterCommitOnce = false;
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("after-recovery")));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 0 && store.SuccessfulSaveCalls >= 3);
+
+        await writer.DisposeAsync();
+
+        var replayedSamples = await sqliteStore.ReadSamplesAsync(
+            "committed-before-error",
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        var newSamples = await sqliteStore.ReadSamplesAsync(
+            "after-recovery",
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        Assert.Single(replayedSamples);
+        Assert.Single(newSamples);
+        Assert.Equal(0, writer.FailedSampleCount);
+        Assert.Equal(0, spool.PendingBatchCount);
+    }
+
+    [Fact]
     public async Task Shutdown_WhenStoreStalls_SpoolsInFlightAndQueuedBatches()
     {
         string directory = CreateTempDirectory();
@@ -255,6 +298,51 @@ public sealed class TelemetrySpoolTests
         await WaitUntilAsync(() => writer.IsWorkerStopped);
         await writer.DisposeAsync();
         await store.DisposeAsync();
+    }
+
+    private sealed class CommitThenFailOnceStore(SqliteTelemetryStore innerStore) : ITelemetryStore
+    {
+        private int _failAfterCommit = 1;
+        private int _successfulSaveCalls;
+
+        public bool FailAfterCommitOnce
+        {
+            get => Volatile.Read(ref _failAfterCommit) != 0;
+            set => Volatile.Write(ref _failAfterCommit, value ? 1 : 0);
+        }
+
+        public int SuccessfulSaveCalls => Volatile.Read(ref _successfulSaveCalls);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default)
+            => innerStore.InitializeAsync(cancellationToken);
+
+        public async Task SaveBatchAsync(
+            IReadOnlyCollection<TelemetryWrite> batch,
+            CancellationToken cancellationToken = default)
+        {
+            await innerStore.SaveBatchAsync(batch, cancellationToken);
+            Interlocked.Increment(ref _successfulSaveCalls);
+            if (Interlocked.Exchange(ref _failAfterCommit, 0) != 0)
+                throw new IOException("Simulated acknowledgement loss after SQLite commit.");
+        }
+
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(
+            CancellationToken cancellationToken = default)
+            => innerStore.ReadMetricDefinitionsAsync(cancellationToken);
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(
+            string metricId,
+            DateTimeOffset fromUtc,
+            DateTimeOffset toUtc,
+            CancellationToken cancellationToken = default)
+            => innerStore.ReadSamplesAsync(metricId, fromUtc, toUtc, cancellationToken);
+
+        public Task<int> DeleteSamplesBeforeAsync(
+            DateTimeOffset cutoffUtc,
+            CancellationToken cancellationToken = default)
+            => innerStore.DeleteSamplesBeforeAsync(cutoffUtc, cancellationToken);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class BlockingTelemetryStore : ITelemetryStore
