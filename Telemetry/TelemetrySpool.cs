@@ -140,9 +140,20 @@ public sealed class TelemetrySpool
             }
             catch (Exception ex)
             {
-                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); }
-                catch (Exception cleanupError) { error = cleanupError.Message; }
-                error ??= "Could not persist telemetry spool batch: " + ex.Message;
+                string? cleanupFailure = null;
+                try
+                {
+                    if (File.Exists(temporaryPath))
+                        File.Delete(temporaryPath);
+                }
+                catch (Exception cleanupError)
+                {
+                    cleanupFailure = cleanupError.Message;
+                }
+
+                error = "Could not persist telemetry spool batch: " + ex.Message;
+                if (cleanupFailure is not null)
+                    error += " Temporary-file cleanup also failed: " + cleanupFailure;
                 return false;
             }
         }
