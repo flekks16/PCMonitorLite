@@ -280,24 +280,39 @@ public partial class MainWindow : Window
             VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
             if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
             DiskTemp.Text=FmtTemp(diskT);
-            var drive=GetSystemDrive();
-            if(drive is null)
+            try
             {
-                DiskInfo.Text="Логический том недоступен"; DiskUsageBar.Visibility=Visibility.Collapsed;
-                DiskExtra.Text="Не удалось получить сведения о доступном томе.";
+DiskTemp.Text=FmtTemp(diskT);
+var drive=GetSystemDrive();
+if(drive is null)
+{
+    DiskInfo.Text="Логический том недоступен"; DiskUsageBar.Visibility=Visibility.Collapsed;
+    DiskExtra.Text="Не удалось получить сведения о доступном томе.";
+}
+else
+{
+    double driveTotal=drive.TotalSize/1073741824d, driveFree=drive.AvailableFreeSpace/1073741824d;
+    double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
+    DiskInfo.Text=$"{drive.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
+    DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
+    string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
+    string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
+    DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
+        ?$"Износ датчика {wearDevice}: {wear:0}%"
+        :"Износ ресурса: датчик недоступен";
+    DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {drive.Name} и могут относиться к другому накопителю.";
+}
+
             }
-            else
+            catch(Exception diskError)
             {
-                double driveTotal=drive.TotalSize/1073741824d, driveFree=drive.AvailableFreeSpace/1073741824d;
-                double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
-                DiskInfo.Text=$"{drive.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
-                DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
-                string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
-                string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
-                DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
-                    ?$"Износ датчика {wearDevice}: {wear:0}%"
-                    :"Износ ресурса: датчик недоступен";
-                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {drive.Name} и могут относиться к другому накопителю.";
+                // A failing or temporarily inaccessible volume must not abort the
+                // remaining sensor, network, fan, overlay, or telemetry updates.
+                DiskInfo.Text="Сведения о системном томе временно недоступны";
+                DiskUsageBar.Visibility=Visibility.Collapsed;
+                DiskWear.Text="Износ ресурса: датчик недоступен";
+                DiskExtra.Text="Windows не предоставила сведения о системном томе. Остальные показатели продолжают обновляться.";
+                Debug.WriteLine("System drive monitoring failed: "+diskError);
             }
             UpdateNetwork();
             EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
