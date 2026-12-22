@@ -383,18 +383,31 @@ public partial class MainWindow : Window
             var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
             if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.MetricId;
             var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
-                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core");
+                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core")
+                ??FindSensorForMetricId(sensors,HardwareType.GpuIntel,SensorType.Load,"GPU Core");
             if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.MetricId;
             float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
             float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
             float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
             float? cpuP=Find(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Power);
-            float? gpuT=Find(sensors,HardwareType.GpuNvidia,SensorType.Temperature)??Find(sensors,HardwareType.GpuAmd,SensorType.Temperature);
-            float? gpuL=Find(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")??Find(sensors,HardwareType.GpuAmd,SensorType.Load);
-            float? gpuF=Find(sensors,HardwareType.GpuNvidia,SensorType.Clock)??Find(sensors,HardwareType.GpuAmd,SensorType.Clock);
-            float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used");
-            float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total");
-            float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
+            float? gpuT=Find(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
+                ??Find(sensors,HardwareType.GpuAmd,SensorType.Temperature)
+                ??Find(sensors,HardwareType.GpuIntel,SensorType.Temperature);
+            float? gpuL=Find(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
+                ??Find(sensors,HardwareType.GpuAmd,SensorType.Load)
+                ??Find(sensors,HardwareType.GpuIntel,SensorType.Load);
+            float? gpuF=Find(sensors,HardwareType.GpuNvidia,SensorType.Clock)
+                ??Find(sensors,HardwareType.GpuAmd,SensorType.Clock)
+                ??Find(sensors,HardwareType.GpuIntel,SensorType.Clock);
+            float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used")
+                ??FindDataInGb(sensors,HardwareType.GpuAmd,"GPU Memory Used")
+                ??FindDataInGb(sensors,HardwareType.GpuIntel,"GPU Memory Used");
+            float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total")
+                ??FindDataInGb(sensors,HardwareType.GpuAmd,"GPU Memory Total")
+                ??FindDataInGb(sensors,HardwareType.GpuIntel,"GPU Memory Total");
+            float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)
+                ??Find(sensors,HardwareType.GpuAmd,SensorType.Power)
+                ??Find(sensors,HardwareType.GpuIntel,SensorType.Power);
             HardwareSensorSnapshot? diskTemperatureSource=null;
             HardwareSensorSnapshot? wearSensorSource=null;
             foreach(var sensor in sensors)
@@ -421,7 +434,7 @@ public partial class MainWindow : Window
             if(isNewHardwareSnapshot)
             {
                 _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu);
-                _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd);
+                _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd,HardwareType.GpuIntel);
             }
             CpuExtraSensors.Text=_cachedCpuExtraSensors;
             GpuExtraSensors.Text=_cachedGpuExtraSensors;
@@ -1197,13 +1210,16 @@ public partial class MainWindow : Window
     private static string FormatExtraSensors(
         IReadOnlyList<HardwareSensorSnapshot> sensors,
         HardwareType hardwareType,
-        HardwareType? secondaryHardwareType=null)
+        HardwareType? secondaryHardwareType=null,
+        HardwareType? tertiaryHardwareType=null)
     {
         var items=new List<string>(8);
         var seen=new HashSet<string>(StringComparer.Ordinal);
         foreach(var sensor in sensors)
         {
-            if((sensor.HardwareType!=hardwareType&&sensor.HardwareType!=secondaryHardwareType)
+            if((sensor.HardwareType!=hardwareType
+                    &&sensor.HardwareType!=secondaryHardwareType
+                    &&sensor.HardwareType!=tertiaryHardwareType)
                 ||sensor.UpdateFailed
                 ||!sensor.Value.HasValue
                 ||!float.IsFinite(sensor.Value.Value)
@@ -1251,7 +1267,8 @@ public partial class MainWindow : Window
     {
         _cpuLoadMetricId??=FindStoredLoadMetric(HardwareType.Cpu,"CPU Total");
         _gpuLoadMetricId??=FindStoredLoadMetric(HardwareType.GpuNvidia,"GPU Core")
-            ??FindStoredLoadMetric(HardwareType.GpuAmd,"GPU Core");
+            ??FindStoredLoadMetric(HardwareType.GpuAmd,"GPU Core")
+            ??FindStoredLoadMetric(HardwareType.GpuIntel,"GPU Core");
     }
 
     private string? FindStoredLoadMetric(HardwareType hardwareType,string preferredName)
