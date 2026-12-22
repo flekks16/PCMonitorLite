@@ -89,7 +89,7 @@ public partial class MainWindow : Window
         await _telemetryInitializationTask;
         if(_shutdownStarted)return;
         ResolveHistoryMetricIdsFromCatalog();
-        if(_telemetryStore is not null)
+        if(_telemetryStoreReady&&_telemetryStore is not null)
         {
             _retentionTimer.Start();
             _historyRefreshTask=RefreshPersistentHistoryAsync();
@@ -101,8 +101,10 @@ public partial class MainWindow : Window
         {
             HistoryCanvas.Children.Clear();
             _hasCachedPersistentHistory=false;
-            HistoryCaption.Text="История SQLite недоступна: не удалось инициализировать хранилище.";
-            StatusText.Text="Сохранение истории недоступно. Повторная попытка подключения через 30 секунд.";
+            HistoryCaption.Text="История SQLite недоступна: ожидается восстановление хранилища.";
+            StatusText.Text=_telemetryWriter is null
+                ?"Сохранение истории недоступно. Повторная попытка через 30 секунд."
+                :"SQLite недоступна · новые измерения помещаются в резервный буфер.";
             _telemetryRetryTimer.Start();
         }
     }
@@ -205,38 +207,49 @@ public partial class MainWindow : Window
 
     private async Task RetryTelemetryInitializationAsync()
     {
-        if(_shutdownStarted||_telemetryRecoveryRunning||_telemetryStore is not null)return;
+        if(_shutdownStarted||_telemetryRecoveryRunning||_telemetryStoreReady)return;
         _telemetryRecoveryRunning=true;
         _telemetryRetryTimer.Stop();
         try
         {
             StatusText.Text="Повторное подключение к локальной истории телеметрии...";
-            _telemetryInitializationTask=InitializeTelemetryAsync();
-            await _telemetryInitializationTask;
-            if(_shutdownStarted||_telemetryStore is null)return;
+            if(_telemetryStore is { } existingStore)
+            {
+                await existingStore.InitializeAsync();
+                await RestoreTelemetryMetricDefinitionsAsync(existingStore);
+                _telemetryStoreReady=true;
+                _telemetryInitializationError=null;
+            }
+            else
+            {
+                _telemetryInitializationTask=InitializeTelemetryAsync();
+                await _telemetryInitializationTask;
+            }
 
+            if(_shutdownStarted||!_telemetryStoreReady||_telemetryStore is null)return;
             ResolveHistoryMetricIdsFromCatalog();
             _retentionTimer.Start();
             _historyRefreshTask=RefreshPersistentHistoryAsync();
             await _historyRefreshTask;
             if(_shutdownStarted)return;
             _historyRefreshTimer.Start();
+            StatusText.Text="SQLite восстановлена · резервная телеметрия будет перенесена в основную историю.";
         }
         catch(Exception ex)
         {
             Debug.WriteLine("Telemetry recovery attempt failed: "+ex);
-            StatusText.Text="История телеметрии пока недоступна. Повторная попытка через 30 секунд.";
+            StatusText.Text="SQLite пока недоступна. Данные продолжают накапливаться в резервном буфере.";
         }
         finally
         {
             _telemetryRecoveryRunning=false;
-            if(!_shutdownStarted&&_telemetryStore is null)_telemetryRetryTimer.Start();
+            if(!_shutdownStarted&&!_telemetryStoreReady)_telemetryRetryTimer.Start();
         }
     }
 
     private async Task CleanupTelemetryRetentionAsync()
     {
-        if(_retentionCleanupRunning||_telemetryStore is not { } store)return;
+        if(_retentionCleanupRunning||!_telemetryStoreReady||_telemetryStore is not { } store)return;
         _retentionCleanupRunning=true;
         try
         {
@@ -1010,7 +1023,7 @@ public partial class MainWindow : Window
     private async Task RefreshPersistentHistoryAsync()
     {
         var store=_telemetryStore;
-        if(_historyRefreshRunning||store is null)return;
+        if(_historyRefreshRunning||!_telemetryStoreReady||store is null)return;
         _historyRefreshRunning=true;
         try
         {
