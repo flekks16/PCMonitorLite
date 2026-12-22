@@ -162,21 +162,32 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
-    public void Spool_QuarantinesMaximumSequenceFileAndRemainsUsable()
+    public async Task Spool_ReplaysMaximumSequenceFileAndResetsAfterRemoval()
     {
         string directory = CreateTempDirectory();
-        string exhaustedPath = Path.Combine(
+        var initial = new TelemetrySpool(directory);
+        Assert.True(initial.TryEnqueue(CreateBatch("maximum-sequence"), out var initialError), initialError);
+
+        string firstPath = Path.Combine(
+            directory,
+            "00000000000000000001.pending");
+        string maximumPath = Path.Combine(
             directory,
             long.MaxValue.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".pending");
-        File.WriteAllText(exhaustedPath, "unusable sequence file");
+        File.Move(firstPath, maximumPath);
 
         var spool = new TelemetrySpool(directory);
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.False(spool.TryEnqueue(CreateBatch("blocked-until-replay"), out var exhaustedError));
+        Assert.Contains("sequence space is exhausted", exhaustedError ?? string.Empty);
 
-        Assert.False(File.Exists(exhaustedPath));
+        var pending = await spool.ReadNextAsync();
+        Assert.NotNull(pending);
+        Assert.Equal("maximum-sequence", pending!.Writes[0].Metric.MetricId);
+        spool.Remove(pending);
+
         Assert.Equal(0, spool.PendingBatchCount);
-        Assert.Equal(1, spool.QuarantinedBatchCount);
-        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
-        Assert.True(spool.TryEnqueue(CreateBatch("after-overflow"), out var error), error);
+        Assert.True(spool.TryEnqueue(CreateBatch("after-replay"), out var retryError), retryError);
         Assert.Equal(1, spool.PendingBatchCount);
     }
 
