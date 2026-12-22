@@ -156,6 +156,22 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public void Spool_RejectsSequenceOverflowWithoutCreatingAnotherFile()
+    {
+        string directory = CreateTempDirectory();
+        string lastSequencePath = Path.Combine(
+            directory,
+            (long.MaxValue - 1).ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".pending");
+        File.WriteAllText(lastSequencePath, "existing durable batch");
+        var spool = new TelemetrySpool(directory);
+
+        Assert.False(spool.TryEnqueue(CreateBatch("overflow"), out var error));
+        Assert.Contains("sequence space is exhausted", error ?? string.Empty);
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.Equal(new[] { lastSequencePath }, Directory.GetFiles(directory, "*.pending"));
+    }
+
+    [Fact]
     public void Spool_EnforcesBatchLimitWithoutReplacingExistingData()
     {
         string directory = CreateTempDirectory();
