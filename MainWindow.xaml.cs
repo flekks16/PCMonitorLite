@@ -1408,7 +1408,9 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true);
+            const string runKeyPath=@"Software\Microsoft\Windows\CurrentVersion\Run";
+            // Startup only needs read access unless an old executable path must be migrated.
+            using var key=Registry.CurrentUser.OpenSubKey(runKeyPath,false);
             string? configuredCommand=key?.GetValue("PCMonitorLite") as string;
             if(string.IsNullOrWhiteSpace(configuredCommand))return false;
 
@@ -1418,11 +1420,26 @@ public partial class MainWindow : Window
             // Migrate an existing autorun entry after the executable was renamed or moved.
             string configuredPath=configuredCommand.Trim().Trim('"');
             if(!string.Equals(configuredPath,executablePath,StringComparison.OrdinalIgnoreCase))
-                key!.SetValue("PCMonitorLite",$"\"{executablePath}\"");
+            {
+                try
+                {
+                    using var writableKey=Registry.CurrentUser.OpenSubKey(runKeyPath,true);
+                    writableKey?.SetValue("PCMonitorLite",$"\"{executablePath}\"");
+                }
+                catch(Exception migrationError)
+                {
+                    // The existing autorun entry is still enabled even if its optional path migration fails.
+                    Debug.WriteLine("Auto-start path migration failed: "+migrationError);
+                }
+            }
 
             return true;
         }
-        catch{return false;}
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Auto-start status check failed: "+ex);
+            return false;
+        }
     }
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
