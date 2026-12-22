@@ -57,6 +57,7 @@ public partial class MainWindow : Window
     private DateTime _lastSystemDriveRefresh=DateTime.MinValue;
     private SystemDriveSnapshot? _systemDriveSnapshot;
     private Task? _systemDriveRefreshTask;
+    private DateTime? _lastSystemDriveTelemetryObservedAt;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -617,17 +618,29 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_bytes_per_sec","network","Сеть · входящая скорость","B/s",_currentNetworkDownBytesPerSec);
         AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_bytes_per_sec","network","Сеть · исходящая скорость","B/s",_currentNetworkUpBytesPerSec);
 
-        bool driveSnapshotFresh=driveSnapshot is { Available:true }
-            &&DateTime.UtcNow-driveSnapshot.ObservedAt<=TimeSpan.FromSeconds(90);
-        double? driveTotalGb=driveSnapshotFresh?driveSnapshot!.TotalBytes/1073741824d:null;
-        double? driveFreeGb=driveSnapshotFresh?driveSnapshot!.FreeBytes/1073741824d:null;
-        double? driveUsedGb=driveSnapshotFresh?Math.Max(0,driveTotalGb!.Value-driveFreeGb!.Value):null;
-        AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",driveUsedGb);
-        AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",driveFreeGb);
-        AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",driveTotalGb);
-        AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",driveTotalGb is > 0&&driveUsedGb.HasValue?driveUsedGb.Value/driveTotalGb.Value*100:null);
+        DateTimeOffset? driveTelemetryTimestamp=null;
+        if(driveSnapshot is not null
+            &&driveSnapshot.ObservedAt!=_lastSystemDriveTelemetryObservedAt)
+        {
+            TimeSpan driveSnapshotAge=DateTime.UtcNow-driveSnapshot.ObservedAt;
+            if(driveSnapshotAge>=TimeSpan.Zero&&driveSnapshotAge<=TimeSpan.FromSeconds(90))
+            {
+                driveTelemetryTimestamp=new DateTimeOffset(
+                    DateTime.SpecifyKind(driveSnapshot.ObservedAt,DateTimeKind.Utc));
+                bool driveAvailable=driveSnapshot.Available;
+                double? driveTotalGb=driveAvailable?driveSnapshot.TotalBytes/1073741824d:null;
+                double? driveFreeGb=driveAvailable?driveSnapshot.FreeBytes/1073741824d:null;
+                double? driveUsedGb=driveAvailable?Math.Max(0,driveTotalGb!.Value-driveFreeGb!.Value):null;
+                AddSystemMetric(batch,driveTelemetryTimestamp.Value,"system/disk/used_gb","disk","Системный том · занято","GB",driveUsedGb);
+                AddSystemMetric(batch,driveTelemetryTimestamp.Value,"system/disk/free_gb","disk","Системный том · свободно","GB",driveFreeGb);
+                AddSystemMetric(batch,driveTelemetryTimestamp.Value,"system/disk/total_gb","disk","Системный том · всего","GB",driveTotalGb);
+                AddSystemMetric(batch,driveTelemetryTimestamp.Value,"system/disk/usage_percent","disk","Системный том · загрузка","%",driveTotalGb is > 0&&driveUsedGb.HasValue?driveUsedGb.Value/driveTotalGb.Value*100:null);
+            }
+        }
 
-        writer.TryEnqueueBatch(batch);
+        bool batchAccepted=writer.TryEnqueueBatch(batch);
+        if(batchAccepted&&driveTelemetryTimestamp.HasValue&&driveSnapshot is not null)
+            _lastSystemDriveTelemetryObservedAt=driveSnapshot.ObservedAt;
     }
 
     private static void AddFailedHardwareMetrics(
