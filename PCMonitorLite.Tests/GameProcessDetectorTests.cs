@@ -32,13 +32,34 @@ public sealed class GameProcessDetectorTests
     }
 
     [Theory]
+    [InlineData("Steam")]
+    [InlineData("EpicGamesLauncher")]
     [InlineData("EADesktop")]
+    [InlineData("UbisoftConnect")]
+    [InlineData("Battle.net")]
+    [InlineData("GalaxyClient")]
+    [InlineData("RockstarService")]
+    [InlineData("Amazon Games")]
+    [InlineData("RiotClientServices")]
+    [InlineData("itch")]
+    [InlineData("XboxApp")]
     [InlineData("FortniteLauncher")]
     [InlineData("Game")]
     [InlineData("LeagueClient")]
     public void IsForegroundGame_DoesNotTreatLauncherOrGenericProcessAsGame(string processName)
     {
         Assert.False(GameProcessDetector.IsForegroundGame(123, 123, processName));
+    }
+
+    [Fact]
+    public void IsPathWithinDirectory_NormalizesDotSegmentsAndRejectsSiblingPrefix()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "flekks-detector-root");
+        string child = Path.Combine(root, "Title", "..", "Title", "Game.exe");
+        string sibling = Path.Combine(root, "Title-Backup", "Game.exe");
+
+        Assert.True(GameProcessDetector.IsPathWithinDirectory(child, Path.Combine(root, "Title")));
+        Assert.False(GameProcessDetector.IsPathWithinDirectory(sibling, Path.Combine(root, "Title")));
     }
 
     [Fact]
