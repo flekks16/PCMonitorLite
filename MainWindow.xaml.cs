@@ -1539,7 +1539,7 @@ internal sealed class UpdateVisitor:IVisitor
         _nowUtc=nowUtc;
     }
 
-    public HashSet<IHardware> FailedHardware { get; }=new();
+    public HashSet<IHardware> FailedHardware { get; }=new(ReferenceEqualityComparer.Instance);
     public void VisitComputer(IComputer computer)=>computer.Traverse(this);
 
     public void VisitHardware(IHardware hardware)
