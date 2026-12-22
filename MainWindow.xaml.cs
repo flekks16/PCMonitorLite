@@ -22,8 +22,12 @@ public partial class MainWindow : Window
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
+    private readonly DispatcherTimer _historyRefreshTimer = new() { Interval=TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _retentionTimer = new() { Interval=TimeSpan.FromHours(1) };
     private Task? _retentionCleanupTask;
+    private Task? _historyRefreshTask;
+    private bool _historyRefreshRunning;
+    private string? _cpuLoadMetricId, _gpuLoadMetricId;
     private bool _retentionCleanupRunning;
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
@@ -56,6 +60,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
+        _historyRefreshTimer.Tick += (_,_) => { if(!_historyRefreshRunning)_historyRefreshTask=RefreshPersistentHistoryAsync(); };
         UpdateReadings(); UpdateProcesses();
     }
     private async void Window_Loaded(object sender,RoutedEventArgs e)
@@ -66,6 +71,13 @@ public partial class MainWindow : Window
 
         _telemetryInitializationTask=InitializeTelemetryAsync();
         await _telemetryInitializationTask;
+        ResolveHistoryMetricIdsFromCatalog();
+        if(_telemetryStore is not null)
+        {
+            _historyRefreshTask=RefreshPersistentHistoryAsync();
+            await _historyRefreshTask;
+            _historyRefreshTimer.Start();
+        }
     }
 
     private async Task InitializeTelemetryAsync()
@@ -161,6 +173,14 @@ public partial class MainWindow : Window
     {
         try {
             var visitor=new UpdateVisitor(); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
+            var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
+                ??FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load);
+            if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.Identifier.ToString();
+            var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
+                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core")
+                ??FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load)
+                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load);
+            if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.Identifier.ToString();
             float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
             float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
             float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
@@ -278,7 +298,7 @@ public partial class MainWindow : Window
                 FanAvailability.Text=$"Активные каналы: {activeFanChannels}. Недоступные более 30 секунд: {unavailableFanChannels}.";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
+            _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawMiniHistories();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
@@ -732,33 +752,96 @@ public partial class MainWindow : Window
         ring.Data=geometry;
     }
 
-    private void DrawHistory()
+    private void ResolveHistoryMetricIdsFromCatalog()
     {
-        HistoryCanvas.Children.Clear();
-        var data=_history.ToArray();
-        if(data.Length<2||HistoryCanvas.ActualWidth<10)return;
-        double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight;
-        AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue);
-        AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen);
-        HistoryCaption.Text=$"CPU / GPU · {data.Length}s";
+        _cpuLoadMetricId??=FindStoredLoadMetric(HardwareType.Cpu,"CPU Total");
+        _gpuLoadMetricId??=FindStoredLoadMetric(HardwareType.GpuNvidia,"GPU Core")
+            ??FindStoredLoadMetric(HardwareType.GpuAmd,"GPU Core");
     }
 
-    private void AddLine(double?[] vals,double w,double h,Brush brush)
+    private string? FindStoredLoadMetric(HardwareType hardwareType,string preferredName)
+    {
+        var candidates=_knownSensorMetrics.Values
+            .Where(x=>string.Equals(x.Component,hardwareType.ToString(),StringComparison.Ordinal)
+                &&string.Equals(x.Unit,"%",StringComparison.Ordinal))
+            .ToList();
+        return candidates.FirstOrDefault(x=>string.Equals(x.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))?.MetricId
+            ??candidates.FirstOrDefault(x=>x.MetricId.Contains("/load",StringComparison.OrdinalIgnoreCase))?.MetricId
+            ??candidates.FirstOrDefault()?.MetricId;
+    }
+
+    private async Task RefreshPersistentHistoryAsync()
+    {
+        var store=_telemetryStore;
+        if(_historyRefreshRunning||store is null)return;
+        _historyRefreshRunning=true;
+        try
+        {
+            ResolveHistoryMetricIdsFromCatalog();
+            DateTimeOffset toUtc=DateTimeOffset.UtcNow;
+            DateTimeOffset fromUtc=toUtc.AddMinutes(-15);
+            Task<IReadOnlyList<TelemetrySample>> cpuTask=_cpuLoadMetricId is { Length: > 0 } cpuId
+                ?store.ReadSamplesAsync(cpuId,fromUtc,toUtc)
+                :Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+            Task<IReadOnlyList<TelemetrySample>> gpuTask=_gpuLoadMetricId is { Length: > 0 } gpuId
+                ?store.ReadSamplesAsync(gpuId,fromUtc,toUtc)
+                :Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+            await Task.WhenAll(cpuTask,gpuTask);
+            DrawPersistentHistory(cpuTask.Result,gpuTask.Result,fromUtc,toUtc);
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Persistent graph refresh failed: "+ex);
+            HistoryCaption.Text="История SQLite временно недоступна";
+        }
+        finally
+        {
+            _historyRefreshRunning=false;
+        }
+    }
+
+    private void DrawPersistentHistory(
+        IReadOnlyList<TelemetrySample> cpuSamples,
+        IReadOnlyList<TelemetrySample> gpuSamples,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc)
+    {
+        HistoryCanvas.Children.Clear();
+        if(HistoryCanvas.ActualWidth<10||HistoryCanvas.ActualHeight<4)return;
+        double width=HistoryCanvas.ActualWidth,height=HistoryCanvas.ActualHeight;
+        AddPersistentLine(cpuSamples,fromUtc,toUtc,width,height,Brushes.DeepSkyBlue);
+        AddPersistentLine(gpuSamples,fromUtc,toUtc,width,height,Brushes.MediumSpringGreen);
+        int availableCount=cpuSamples.Count(x=>x.Value.HasValue)+gpuSamples.Count(x=>x.Value.HasValue);
+        HistoryCaption.Text=availableCount>0
+            ?$"CPU / GPU · SQLite · {availableCount} точек за 15 мин"
+            :"Ожидание данных истории SQLite…";
+    }
+
+    private void AddPersistentLine(
+        IReadOnlyList<TelemetrySample> samples,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        double width,
+        double height,
+        Brush brush)
     {
         Polyline? segment=null;
-        int start=Math.Max(0,vals.Length-900);
-        for(int i=start;i<vals.Length;i++)
+        double totalMilliseconds=Math.Max(1,(toUtc-fromUtc).TotalMilliseconds);
+        foreach(var sample in samples)
         {
-            if(!vals[i].HasValue || double.IsNaN(vals[i]!.Value) || double.IsInfinity(vals[i]!.Value))
+            if(!sample.Value.HasValue||!double.IsFinite(sample.Value.Value))
             {
                 segment=null;
                 continue;
             }
-            segment??=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};
-            double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;
-            double y=h-Math.Clamp(vals[i]!.Value,0,100)/100*h;
+            if(segment is null)
+            {
+                segment=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};
+                HistoryCanvas.Children.Add(segment);
+            }
+            double x=Math.Clamp((sample.TimestampUtc-fromUtc).TotalMilliseconds/totalMilliseconds,0,1)*width;
+            double y=height-Math.Clamp(sample.Value.Value,0,100)/100d*height;
             segment.Points.Add(new Point(x,y));
-            if(!HistoryCanvas.Children.Contains(segment)) HistoryCanvas.Children.Add(segment);
         }
     }
 
@@ -804,6 +887,16 @@ public partial class MainWindow : Window
         if(megabytes.HasValue)return megabytes.Value/1024f;
         return Find(sensors,hardwareType,SensorType.Data,sensorName);
     }
+    private static ISensor? FindSensorForMetricId(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
+    {
+        var matches=sensors.Where(x=>x.Type==hardwareType&&x.Sensor.SensorType==sensorType).ToList();
+        if(preferredName is not null)
+        {
+            var preferred=matches.FirstOrDefault(x=>x.Sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase)).Sensor;
+            if(preferred is not null)return preferred;
+        }
+        return matches.FirstOrDefault().Sensor;
+    }
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
@@ -819,6 +912,7 @@ public partial class MainWindow : Window
         _timer.Stop();
         _processTimer.Stop();
         _retentionTimer.Stop();
+        _historyRefreshTimer.Stop();
         try
         {
             var h=new WindowInteropHelper(this).Handle;
@@ -840,6 +934,16 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             Debug.WriteLine("Telemetry initialization wait failed: "+ex);
+        }
+
+        try
+        {
+            if(_historyRefreshTask is not null)
+                await _historyRefreshTask;
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Persistent history shutdown wait failed: "+ex);
         }
 
         try
