@@ -53,6 +53,10 @@ public partial class MainWindow : Window
     private Task? _networkPingTask, _networkUpdateTask;
     private int _networkSelectionVersion;
     private bool _processUpdatePending, _gameRunning;
+    private bool _systemDriveRefreshPending;
+    private DateTime _lastSystemDriveRefresh=DateTime.MinValue;
+    private SystemDriveSnapshot? _systemDriveSnapshot;
+    private Task? _systemDriveRefreshTask;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -344,7 +348,8 @@ public partial class MainWindow : Window
 
     private void UpdateReadings()
     {
-        try {
+        RefreshSystemDriveSnapshotIfDue();
+        try
             // Drop retry state for devices removed from the live tree; otherwise hot-plugged
             // hardware instances would remain strongly referenced for the application lifetime.
             _hardwareUpdateRetryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
@@ -402,44 +407,40 @@ public partial class MainWindow : Window
             VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
             if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
             DiskTemp.Text=FmtTemp(diskT);
-            try
+            var driveSnapshot=_systemDriveSnapshot;
+            if(driveSnapshot is null)
             {
-                var drive=GetSystemDrive();
-                if(drive is null)
-                {
-                    DiskInfo.Text="Логический том недоступен";
-                    DiskUsageBar.Visibility=Visibility.Collapsed;
-                    DiskExtra.Text="Не удалось получить сведения о доступном томе.";
-                }
-                else
-                {
-                    double driveTotal=drive.TotalSize/1073741824d;
-                    double driveFree=drive.AvailableFreeSpace/1073741824d;
-                    double driveUsed=Math.Max(0,driveTotal-driveFree);
-                    double drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
-                    DiskInfo.Text=$"{drive.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
-                    DiskUsageBar.Visibility=Visibility.Visible;
-                    DiskUsageBar.Value=drivePercent;
-                    string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
-                    string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
-                    DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
-                        ?$"Износ датчика {wearDevice}: {wear:0}%"
-                        :"Износ ресурса: датчик недоступен";
-                    DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {drive.Name} и могут относиться к другому накопителю.";
-                }
+                DiskInfo.Text="Получение сведений о системном томе…";
+                DiskUsageBar.Visibility=Visibility.Collapsed;
+                DiskWear.Text="Износ ресурса: ожидание данных";
+                DiskExtra.Text="Сведения о диске собираются в фоновой задаче.";
             }
-            catch(Exception diskError)
+            else if(!driveSnapshot.Available)
             {
-                // A failing or temporarily inaccessible volume must not abort the
-                // remaining sensor, network, fan, overlay, or telemetry updates.
                 DiskInfo.Text="Сведения о системном томе временно недоступны";
                 DiskUsageBar.Visibility=Visibility.Collapsed;
                 DiskWear.Text="Износ ресурса: датчик недоступен";
-                DiskExtra.Text="Windows не предоставила сведения о системном томе. Остальные показатели продолжают обновляться.";
-                Debug.WriteLine("System drive monitoring failed: "+diskError);
+                DiskExtra.Text=driveSnapshot.Error??"Windows не предоставила сведения о системном томе.";
+            }
+            else
+            {
+                double driveTotal=driveSnapshot.TotalBytes/1073741824d;
+                double driveFree=driveSnapshot.FreeBytes/1073741824d;
+                double driveUsed=Math.Max(0,driveTotal-driveFree);
+                double drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
+                bool driveStale=DateTime.UtcNow-driveSnapshot.ObservedAt>TimeSpan.FromSeconds(90);
+                DiskInfo.Text=$"{driveSnapshot.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
+                DiskUsageBar.Visibility=Visibility.Visible;
+                DiskUsageBar.Value=drivePercent;
+                string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
+                string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
+                DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
+                    ?$"Износ датчика {wearDevice}: {wear:0}%"
+                    :"Износ ресурса: датчик недоступен";
+                DiskExtra.Text=$"Логический том: {driveSnapshot.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Данные диска обновлены: {driveSnapshot.ObservedAt.ToLocalTime():HH:mm:ss}{(driveStale? " · данные устарели":string.Empty)}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {driveSnapshot.Name} и могут относиться к другому накопителю.";
             }
             UpdateNetwork();
-            EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
+            EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal,driveSnapshot);
             var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
             var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
             DateTime fanObservedAt=DateTime.UtcNow;
@@ -568,7 +569,8 @@ public partial class MainWindow : Window
         IReadOnlyCollection<(HardwareType Type,ISensor Sensor)> sensors,
         IReadOnlySet<IHardware> failedHardware,
         bool memoryAvailable,double memoryUsedGb,double memoryFreeGb,double memoryTotalGb,
-        double commitUsedGb,double commitFreeGb,double commitTotalGb)
+        double commitUsedGb,double commitFreeGb,double commitTotalGb,
+        SystemDriveSnapshot? driveSnapshot)
     {
         var writer=_telemetryWriter;
         if(writer is null)return;
@@ -614,34 +616,15 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_bytes_per_sec","network","Сеть · входящая скорость","B/s",_currentNetworkDownBytesPerSec);
         AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_bytes_per_sec","network","Сеть · исходящая скорость","B/s",_currentNetworkUpBytesPerSec);
 
-        try
-        {
-            var drive=GetSystemDrive();
-            if(drive is not null)
-            {
-                double total=drive.TotalSize/1073741824d;
-                double free=drive.AvailableFreeSpace/1073741824d;
-                double used=Math.Max(0,total-free);
-                AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",used);
-                AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",free);
-                AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",total);
-                AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",total>0?used/total*100:null);
-            }
-            else
-            {
-                AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",null);
-                AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
-                AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",null);
-                AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
-            }
-        }
-        catch
-        {
-            AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",null);
-            AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
-            AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",null);
-            AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
-        }
+        bool driveSnapshotFresh=driveSnapshot is { Available:true }
+            &&DateTime.UtcNow-driveSnapshot.ObservedAt<=TimeSpan.FromSeconds(90);
+        double? driveTotalGb=driveSnapshotFresh?driveSnapshot!.TotalBytes/1073741824d:null;
+        double? driveFreeGb=driveSnapshotFresh?driveSnapshot!.FreeBytes/1073741824d:null;
+        double? driveUsedGb=driveSnapshotFresh?Math.Max(0,driveTotalGb!.Value-driveFreeGb!.Value):null;
+        AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",driveUsedGb);
+        AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",driveFreeGb);
+        AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",driveTotalGb);
+        AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",driveTotalGb is > 0&&driveUsedGb.HasValue?driveUsedGb.Value/driveTotalGb.Value*100:null);
 
         writer.TryEnqueueBatch(batch);
     }
@@ -683,14 +666,61 @@ public partial class MainWindow : Window
                 value.HasValue&&double.IsFinite(value.Value)?value:null,status)));
     }
 
-    private static DriveInfo? GetSystemDrive()
+    private void RefreshSystemDriveSnapshotIfDue()
     {
-        string systemRoot=System.IO.Path.GetPathRoot(Environment.SystemDirectory)??string.Empty;
-        if(string.IsNullOrWhiteSpace(systemRoot))return null;
-        return DriveInfo.GetDrives().FirstOrDefault(d=>
-            d.IsReady
-            &&d.DriveType==DriveType.Fixed
-            &&string.Equals(d.Name,systemRoot,StringComparison.OrdinalIgnoreCase));
+        DateTime now=DateTime.UtcNow;
+        if(_shutdownStarted||_systemDriveRefreshPending
+            ||now-_lastSystemDriveRefresh<TimeSpan.FromSeconds(30))return;
+        _systemDriveRefreshPending=true;
+        _lastSystemDriveRefresh=now;
+        _systemDriveRefreshTask=RefreshSystemDriveSnapshotAsync();
+    }
+
+    private async Task RefreshSystemDriveSnapshotAsync()
+    {
+        try
+        {
+            SystemDriveSnapshot snapshot=await Task.Run(CollectSystemDriveSnapshot);
+            if(!_shutdownStarted)_systemDriveSnapshot=snapshot;
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("System drive background refresh failed: "+ex);
+            if(!_shutdownStarted)
+                _systemDriveSnapshot=new SystemDriveSnapshot(false,string.Empty,0,0,DateTime.UtcNow,ex.Message);
+        }
+        finally
+        {
+            _systemDriveRefreshPending=false;
+        }
+    }
+
+    private static SystemDriveSnapshot CollectSystemDriveSnapshot()
+    {
+        DateTime observedAt=DateTime.UtcNow;
+        try
+        {
+            string systemRoot=System.IO.Path.GetPathRoot(Environment.SystemDirectory)??string.Empty;
+            if(string.IsNullOrWhiteSpace(systemRoot))
+                return new SystemDriveSnapshot(false,string.Empty,0,0,observedAt,"Не удалось определить системный том.");
+
+            var drive=DriveInfo.GetDrives().FirstOrDefault(d=>
+                d.DriveType==DriveType.Fixed
+                &&string.Equals(d.Name,systemRoot,StringComparison.OrdinalIgnoreCase));
+            if(drive is null||!drive.IsReady)
+                return new SystemDriveSnapshot(false,systemRoot,0,0,observedAt,"Системный том недоступен.");
+
+            long total=drive.TotalSize;
+            long free=drive.AvailableFreeSpace;
+            if(total<=0||free<0||free>total)
+                return new SystemDriveSnapshot(false,drive.Name,0,0,observedAt,"Windows вернула некорректные сведения о диске.");
+
+            return new SystemDriveSnapshot(true,drive.Name,total,free,observedAt,null);
+        }
+        catch(Exception ex)
+        {
+            return new SystemDriveSnapshot(false,string.Empty,0,0,observedAt,ex.Message);
+        }
     }
 
     private static string GetTelemetryUnit(ISensor sensor)
@@ -1473,6 +1503,7 @@ public partial class MainWindow : Window
         await WaitForShutdownTaskAsync(_retentionCleanupTask,"Telemetry retention cleanup",TimeSpan.FromMilliseconds(500));
         await WaitForShutdownTaskAsync(_telemetryRecoveryTask,"Telemetry recovery",TimeSpan.FromMilliseconds(500));
         await WaitForShutdownTaskAsync(_networkPingTask,"Network ping",TimeSpan.FromMilliseconds(700));
+        await WaitForShutdownTaskAsync(_systemDriveRefreshTask,"System drive refresh",TimeSpan.FromMilliseconds(500));
 
         bool writerStopped=true;
         if(_telemetryWriter is not null)
@@ -1537,6 +1568,7 @@ public partial class MainWindow : Window
         _allowClose=true;
         Close();
     }
+    private sealed record SystemDriveSnapshot(bool Available,string Name,long TotalBytes,long FreeBytes,DateTime ObservedAt,string? Error);
     private sealed record ProcessSnapshot(DateTime ObservedAt,Dictionary<int,TimeSpan> CpuTimes,List<ProcRow> ActiveProcesses,bool GameRunning);
     private sealed record ProcRow(string Name,double CpuPercent)
     {
