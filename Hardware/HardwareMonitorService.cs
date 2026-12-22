@@ -193,7 +193,7 @@ internal sealed class HardwareMonitorService
         var computer=_computer??throw new InvalidOperationException("Hardware monitor is not initialized.");
         bool enumerationIncomplete=false;
         var parentByHardware=new Dictionary<IHardware,IHardware?>(ReferenceEqualityComparer.Instance);
-        var hardware=EnumerateHardwareSnapshot(computer.Hardware,null,parentByHardware,ref enumerationIncomplete);
+        var hardware=EnumerateHardwareSnapshot(()=>computer.Hardware,null,parentByHardware,ref enumerationIncomplete);
 
         // A partial hardware tree must not evict retry state for devices whose
         // parent collection could not be enumerated in this poll.
@@ -226,37 +226,29 @@ internal sealed class HardwareMonitorService
     }
 
     private static List<IHardware> EnumerateHardwareSnapshot(
-        IEnumerable<IHardware> hardware,
+        Func<IEnumerable<IHardware>> getHardware,
         IHardware? parent,
         IDictionary<IHardware,IHardware?> parentByHardware,
         ref bool enumerationIncomplete)
     {
-        var result=new List<IHardware>();
-        try
-        {
-            foreach(var device in hardware)
-            {
-                result.Add(device);
-                parentByHardware[device]=parent;
-                try
-                {
-                    result.AddRange(EnumerateHardwareSnapshot(
-                        device.SubHardware,
-                        device,
-                        parentByHardware,
-                        ref enumerationIncomplete));
-                }
-                catch(Exception ex)
-                {
-                    enumerationIncomplete=true;
-                    Debug.WriteLine("Sub-hardware enumeration failed: "+ex);
-                }
-            }
-        }
-        catch(Exception ex)
+        SafeEnumerationResult<IHardware> snapshot=SafeEnumeration.Snapshot(getHardware);
+        if(!snapshot.IsComplete)
         {
             enumerationIncomplete=true;
-            Debug.WriteLine("Hardware enumeration failed: "+ex);
+            Debug.WriteLine("Hardware collection could not be enumerated completely.");
+        }
+
+        var result=new List<IHardware>(snapshot.Items.Count);
+        foreach(var device in snapshot.Items)
+        {
+            result.Add(device);
+            parentByHardware[device]=parent;
+            List<IHardware> children=EnumerateHardwareSnapshot(
+                ()=>device.SubHardware,
+                device,
+                parentByHardware,
+                ref enumerationIncomplete);
+            result.AddRange(children);
         }
 
         return result;
@@ -271,51 +263,50 @@ internal sealed class HardwareMonitorService
         foreach(var device in hardware)
         {
             bool failed=failedHardware.Contains(device);
-            try
-            {
-                foreach(var sensor in device.Sensors)
-                {
-                    try
-                    {
-                        string metricId=sensor.Identifier.ToString();
-                        string sensorName=sensor.Name;
-                        SensorType sensorType=sensor.SensorType;
-                        float? value=null;
-                        bool sensorUpdateFailed=failed;
-                        if(!failed)
-                        {
-                            try
-                            {
-                                value=sensor.Value;
-                            }
-                            catch(Exception ex)
-                            {
-                                sensorUpdateFailed=true;
-                                Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
-                            }
-                        }
-
-                        destination.Add(new HardwareSensorSnapshot(
-                            metricId,
-                            device.HardwareType,
-                            device.Name,
-                            sensorName,
-                            sensorType,
-                            GetUnit(sensorType),
-                            value,
-                            sensorUpdateFailed));
-                    }
-                    catch(Exception ex)
-                    {
-                        enumerationIncomplete=true;
-                        Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
-                    }
-                }
-            }
-            catch(Exception ex)
+            SafeEnumerationResult<ISensor> sensorSnapshot=SafeEnumeration.Snapshot(()=>device.Sensors);
+            if(!sensorSnapshot.IsComplete)
             {
                 enumerationIncomplete=true;
-                Debug.WriteLine("Sensor collection enumeration failed: "+ex);
+                Debug.WriteLine($"Sensor collection for {device.HardwareType} '{device.Name}' could not be enumerated completely.");
+            }
+
+            foreach(var sensor in sensorSnapshot.Items)
+            {
+                try
+                {
+                    string metricId=sensor.Identifier.ToString();
+                    string sensorName=sensor.Name;
+                    SensorType sensorType=sensor.SensorType;
+                    float? value=null;
+                    bool sensorUpdateFailed=failed;
+                    if(!failed)
+                    {
+                        try
+                        {
+                            value=sensor.Value;
+                        }
+                        catch(Exception ex)
+                        {
+                            sensorUpdateFailed=true;
+                            Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
+                        }
+                    }
+
+                    destination.Add(new HardwareSensorSnapshot(
+                        metricId,
+                        device.HardwareType,
+                        device.Name,
+                        sensorName,
+                        sensorType,
+                        GetUnit(sensorType),
+                        value,
+                        sensorUpdateFailed));
+                }
+                catch(Exception ex)
+                {
+                    enumerationIncomplete=true;
+                    Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
+                }
             }
         }
     }
