@@ -42,33 +42,58 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 return;
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                CREATE TABLE IF NOT EXISTS MetricDefinitions (
-                    MetricId TEXT NOT NULL PRIMARY KEY,
-                    MetricKey TEXT NOT NULL UNIQUE,
-                    Component TEXT NOT NULL,
-                    DisplayName TEXT NOT NULL,
-                    Unit TEXT NOT NULL,
-                    UpdatedUtcMs INTEGER NOT NULL
-                );
 
-                CREATE TABLE IF NOT EXISTS TelemetrySamples (
-                    SampleId INTEGER PRIMARY KEY AUTOINCREMENT,
-                    MetricId TEXT NOT NULL,
-                    TimestampUtcMs INTEGER NOT NULL,
-                    Value REAL NULL,
-                    Status INTEGER NOT NULL,
-                    FOREIGN KEY (MetricId) REFERENCES MetricDefinitions(MetricId)
-                );
+            // WAL is a database-level setting; configure it once during initialization.
+            await using (var journalCommand = connection.CreateCommand())
+            {
+                journalCommand.CommandText = "PRAGMA journal_mode = WAL;";
+                await journalCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
 
-                CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Metric_Time
-                    ON TelemetrySamples (MetricId, TimestampUtcMs);
+            await using var versionCommand = connection.CreateCommand();
+            versionCommand.CommandText = "PRAGMA user_version;";
+            var versionResult = await versionCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            var schemaVersion = Convert.ToInt32(versionResult, System.Globalization.CultureInfo.InvariantCulture);
 
-                CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Time
-                    ON TelemetrySamples (TimestampUtcMs);
-                """;
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (schemaVersion > 1)
+                throw new InvalidOperationException($"Database schema version {schemaVersion} is newer than this application supports.");
+
+            if (schemaVersion == 0)
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                await using var migrationCommand = connection.CreateCommand();
+                migrationCommand.Transaction = (SqliteTransaction)transaction;
+                migrationCommand.CommandText = """
+                    CREATE TABLE IF NOT EXISTS MetricDefinitions (
+                        MetricId TEXT NOT NULL PRIMARY KEY,
+                        MetricKey TEXT NOT NULL UNIQUE,
+                        Component TEXT NOT NULL,
+                        DisplayName TEXT NOT NULL,
+                        Unit TEXT NOT NULL,
+                        UpdatedUtcMs INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS TelemetrySamples (
+                        SampleId INTEGER PRIMARY KEY AUTOINCREMENT,
+                        MetricId TEXT NOT NULL,
+                        TimestampUtcMs INTEGER NOT NULL,
+                        Value REAL NULL,
+                        Status INTEGER NOT NULL,
+                        FOREIGN KEY (MetricId) REFERENCES MetricDefinitions(MetricId)
+                    );
+
+                    CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Metric_Time
+                        ON TelemetrySamples (MetricId, TimestampUtcMs);
+
+                    CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Time
+                        ON TelemetrySamples (TimestampUtcMs);
+
+                    PRAGMA user_version = 1;
+                    """;
+                await migrationCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             _initialized = true;
         }
         finally
@@ -234,7 +259,6 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             pragma.CommandText = """
                 PRAGMA foreign_keys = ON;
                 PRAGMA busy_timeout = 5000;
-                PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
                 """;
             await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -258,6 +282,8 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         ArgumentException.ThrowIfNullOrWhiteSpace(item.Metric.DisplayName);
         ArgumentNullException.ThrowIfNull(item.Metric.Unit);
 
+        if (!Enum.IsDefined(item.Sample.Status))
+            throw new ArgumentOutOfRangeException(nameof(item), "Telemetry status is not a defined enum value.");
         if (item.Sample.Value.HasValue && !double.IsFinite(item.Sample.Value.Value))
             throw new ArgumentOutOfRangeException(nameof(item), "Telemetry values must be finite or null.");
         if (item.Sample.Value.HasValue && item.Sample.Status != TelemetryValueStatus.Available)
@@ -283,8 +309,9 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         }
         finally
         {
+            // Keep the semaphore alive so concurrent waiters can acquire it and
+            // observe _disposed instead of racing into ObjectDisposedException.
             _gate.Release();
-            _gate.Dispose();
         }
     }
 }
