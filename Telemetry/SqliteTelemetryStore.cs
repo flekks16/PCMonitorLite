@@ -11,6 +11,8 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
 {
     private readonly string _connectionString;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private const long UnavailableHeartbeatIntervalMs = 60_000;
+    private readonly Dictionary<string, LatestSampleState> _latestSampleStates = new(StringComparer.Ordinal);
     private bool _initialized;
     private bool _disposed;
 
@@ -94,6 +96,7 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await LoadLatestSampleStatesAsync(connection, cancellationToken).ConfigureAwait(false);
             _initialized = true;
         }
         finally
@@ -150,12 +153,30 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             var value = sampleCommand.Parameters.Add("$value", SqliteType.Real);
             var status = sampleCommand.Parameters.Add("$status", SqliteType.Integer);
 
+            // Stage state changes locally. The in-memory cache is updated only after
+            // the transaction commits, so a failed batch can never suppress a retry.
+            var pendingStates = new Dictionary<string, LatestSampleState>(StringComparer.Ordinal);
+
             foreach (var item in batch)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Validate(item);
 
-                id.Value = item.Metric.MetricId;
+                string metricId = item.Metric.MetricId;
+                long timestampUtcMs = item.Sample.TimestampUtc.ToUniversalTime().ToUnixTimeMilliseconds();
+                var latest = pendingStates.TryGetValue(metricId, out var staged)
+                    ? staged
+                    : _latestSampleStates.GetValueOrDefault(metricId);
+                bool hasLatest = pendingStates.ContainsKey(metricId) || _latestSampleStates.ContainsKey(metricId);
+                bool shouldPersist = item.Sample.Value.HasValue
+                    || !hasLatest
+                    || latest.Status != item.Sample.Status
+                    || timestampUtcMs - latest.TimestampUtcMs >= UnavailableHeartbeatIntervalMs;
+
+                if (!shouldPersist)
+                    continue;
+
+                id.Value = metricId;
                 key.Value = item.Metric.MetricKey;
                 component.Value = item.Metric.Component;
                 name.Value = item.Metric.DisplayName;
@@ -163,14 +184,19 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 updated.Value = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 await metricCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
-                sampleId.Value = item.Metric.MetricId;
-                timestamp.Value = item.Sample.TimestampUtc.ToUniversalTime().ToUnixTimeMilliseconds();
+                sampleId.Value = metricId;
+                timestamp.Value = timestampUtcMs;
                 value.Value = item.Sample.Value.HasValue ? item.Sample.Value.Value : DBNull.Value;
                 status.Value = (int)item.Sample.Status;
                 await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
             }
 
             transaction.Commit();
+
+            foreach (var entry in pendingStates)
+                _latestSampleStates[entry.Key] = entry.Value;
         }
         finally
         {
@@ -277,6 +303,39 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             _gate.Release();
         }
     }
+
+    private async Task LoadLatestSampleStatesAsync(
+        SqliteConnection connection,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT sample.MetricId, sample.TimestampUtcMs, sample.Status
+            FROM TelemetrySamples AS sample
+            INNER JOIN (
+                SELECT MetricId, MAX(SampleId) AS LatestSampleId
+                FROM TelemetrySamples
+                GROUP BY MetricId
+            ) AS latest ON latest.LatestSampleId = sample.SampleId;
+            """;
+
+        var restored = new Dictionary<string, LatestSampleState>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            restored[reader.GetString(0)] = new LatestSampleState(
+                (TelemetryValueStatus)reader.GetInt32(2),
+                reader.GetInt64(1));
+        }
+
+        _latestSampleStates.Clear();
+        foreach (var entry in restored)
+            _latestSampleStates.Add(entry.Key, entry.Value);
+    }
+
+    private readonly record struct LatestSampleState(
+        TelemetryValueStatus Status,
+        long TimestampUtcMs);
 
     private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
     {
