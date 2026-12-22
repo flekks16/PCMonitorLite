@@ -35,6 +35,55 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(0, reopened.PendingBytes);
     }
 
+
+    [Fact]
+    public async Task Spool_QuarantinesCorruptOldestBatchAndContinuesReplay()
+    {
+        string directory = CreateTempDirectory();
+        string corruptPath = Path.Combine(directory, "00000000000000000001.pending");
+        string invalidNamePath = Path.Combine(directory, "not-a-sequence.pending");
+        await File.WriteAllTextAsync(corruptPath, "{ this is not valid JSON");
+        await File.WriteAllTextAsync(invalidNamePath, "orphaned");
+
+        var spool = new TelemetrySpool(directory);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.True(spool.TryEnqueue(CreateBatch("valid-after-corrupt"), out var enqueueError), enqueueError);
+        Assert.Equal(2, spool.PendingBatchCount);
+
+        var corrupt = await Assert.ThrowsAsync<TelemetrySpoolCorruptBatchException>(
+            () => spool.ReadNextAsync());
+
+        Assert.Equal(1, corrupt.Sequence);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
+
+        var valid = await spool.ReadNextAsync();
+        Assert.NotNull(valid);
+        Assert.Equal("valid-after-corrupt", valid!.Writes[0].Metric.MetricId);
+        spool.Remove(valid);
+
+        var reopened = new TelemetrySpool(directory);
+        Assert.Equal(2, reopened.QuarantinedBatchCount);
+        Assert.Equal(0, reopened.PendingBatchCount);
+    }
+
+    [Fact]
+    public async Task Spool_QuarantinesEmptyOrIncompleteBatch()
+    {
+        string directory = CreateTempDirectory();
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "00000000000000000001.pending"),
+            "[null]");
+
+        var spool = new TelemetrySpool(directory);
+        await Assert.ThrowsAsync<TelemetrySpoolCorruptBatchException>(
+            () => spool.ReadNextAsync());
+
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Equal(0, spool.PendingBatchCount);
+    }
+
     [Fact]
     public void Spool_EnforcesBatchLimitWithoutReplacingExistingData()
     {
