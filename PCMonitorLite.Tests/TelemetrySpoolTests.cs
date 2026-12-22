@@ -7,6 +7,31 @@ namespace PCMonitorLite.Tests;
 public sealed class TelemetrySpoolTests
 {
     [Fact]
+    public async Task Spool_RecoveryKeepsOldestBatchesWhenConfiguredLimitIsExceeded()
+    {
+        string directory = CreateTempDirectory();
+        string olderPath = Path.Combine(directory, "00000000000000000001.pending");
+        string newerPath = Path.Combine(directory, "00000000000000000002.pending");
+
+        // Create files in reverse order to ensure recovery does not depend on filesystem enumeration order.
+        await File.WriteAllTextAsync(newerPath, JsonSerializer.Serialize(CreateBatch("newer")));
+        await File.WriteAllTextAsync(olderPath, JsonSerializer.Serialize(CreateBatch("older")));
+
+        var spool = new TelemetrySpool(directory, maxPendingBytes: 1024 * 1024, maxPendingBatches: 1);
+
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+
+        var pending = await spool.ReadNextAsync();
+        Assert.NotNull(pending);
+        Assert.Equal("older", pending!.Writes[0].Metric.MetricId);
+        spool.Remove(pending);
+
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
+    }
+
+    [Fact]
     public async Task Spool_ReopensAndReplaysPendingBatchesInSequenceOrder()
     {
         string directory = CreateTempDirectory();
