@@ -17,7 +17,8 @@ internal sealed record HardwareMonitorSnapshot(
     DateTimeOffset ObservedAt,
     IReadOnlyList<HardwareSensorSnapshot> Sensors,
     int FailedHardwareCount,
-    string? Error);
+    string? Error,
+    bool EnumerationIncomplete = false);
 
 /// <summary>
 /// Owns LibreHardwareMonitor on one dedicated worker thread. No live hardware or sensor
@@ -195,12 +196,14 @@ internal sealed class HardwareMonitorService
         computer.Accept(visitor);
 
         var sensors=new List<HardwareSensorSnapshot>();
-        CollectSensors(computer.Hardware,visitor.FailedHardware,false,sensors);
+        bool enumerationIncomplete=false;
+        CollectSensors(computer.Hardware,visitor.FailedHardware,false,sensors,ref enumerationIncomplete);
         Publish(new HardwareMonitorSnapshot(
             DateTimeOffset.UtcNow,
             Array.AsReadOnly(sensors.ToArray()),
             visitor.FailedHardware.Count,
-            null));
+            null,
+            enumerationIncomplete));
     }
 
     private void Publish(HardwareMonitorSnapshot snapshot)
@@ -222,7 +225,8 @@ internal sealed class HardwareMonitorService
         IEnumerable<IHardware> hardware,
         IReadOnlySet<IHardware> failedHardware,
         bool parentFailed,
-        ICollection<HardwareSensorSnapshot> destination)
+        ICollection<HardwareSensorSnapshot> destination,
+        ref bool enumerationIncomplete)
     {
         foreach(var device in hardware)
         {
@@ -261,11 +265,15 @@ internal sealed class HardwareMonitorService
                 }
                 catch(Exception ex)
                 {
-                    Debug.WriteLine($"Hardware sensor metadata snapshot failed for {device.HardwareType} '{device.Name}': {ex}");
+                    // A sensor whose metadata could not be read must not be interpreted as
+                    // physically detached by the persistence layer. Avoid touching the same
+                    // potentially failing hardware properties while logging the exception.
+                    enumerationIncomplete=true;
+                    Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
                 }
             }
 
-            CollectSensors(device.SubHardware,failedHardware,failed,destination);
+            CollectSensors(device.SubHardware,failedHardware,failed,destination,ref enumerationIncomplete);
         }
     }
 
