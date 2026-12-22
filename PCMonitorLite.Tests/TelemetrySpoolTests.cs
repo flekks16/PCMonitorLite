@@ -180,6 +180,28 @@ public sealed class TelemetrySpoolTests
 
 
     [Fact]
+    public async Task Writer_RejectsSpoolAttachmentAfterShutdownBegins()
+    {
+        string directory = CreateTempDirectory();
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(store, queueCapacity: 2, maxAttempts: 1);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("shutdown-attachment")));
+        await store.SaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Task<TelemetryWriterShutdownResult> shutdown = writer.ShutdownAsync(
+            TimeSpan.Zero,
+            TimeSpan.Zero);
+
+        Assert.False(writer.TryAttachSpool(new TelemetrySpool(Path.Combine(directory, "late-spool"))));
+
+        store.ReleaseSave.TrySetResult();
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(2));
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Writer_AttachesSpoolAfterStartupAndUsesItForLaterFailures()
     {
         string directory = CreateTempDirectory();
