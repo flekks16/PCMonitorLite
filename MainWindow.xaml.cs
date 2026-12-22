@@ -354,7 +354,7 @@ public partial class MainWindow : Window
         {
             var hardwareSnapshot=_hardwareMonitor.LatestSnapshot;
             IReadOnlyList<HardwareSensorSnapshot> sensors=hardwareSnapshot?.Sensors??Array.Empty<HardwareSensorSnapshot>();
-            bool isNewHardwareSnapshot=hardwareSnapshot is { Error:null }
+            bool isNewHardwareSnapshot=hardwareSnapshot is not null
                 &&hardwareSnapshot.ObservedAt!=_lastUiHardwareSnapshotObservedAt;
             if(isNewHardwareSnapshot)
                 _lastUiHardwareSnapshotObservedAt=hardwareSnapshot!.ObservedAt;
