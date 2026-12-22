@@ -480,15 +480,23 @@ public partial class MainWindow : Window
                 int bufferedBatches=telemetryWriter.SpoolPendingBatchCount;
                 long bufferedKilobytes=telemetryWriter.SpoolPendingBytes/1024;
                 long spoolFailures=telemetryWriter.SpoolFailureCount;
+                long transientSqliteFailures=telemetryWriter.TransientSqliteFailureCount;
+                long permanentSqliteFailures=telemetryWriter.PermanentSqliteFailureCount;
+                long unknownSqliteFailures=telemetryWriter.UnknownSqliteFailureCount;
+                int quarantinedBatches=telemetryWriter.SpoolQuarantinedBatchCount;
                 string storageState=_telemetryStoreReady?"SQLite":"SQLite недоступна";
                 string bufferStatus=bufferedBatches>0
                     ?$" · резерв {bufferedBatches} пак. / {bufferedKilobytes} КБ"
                     :_telemetrySpool is null?" · резервный буфер недоступен":string.Empty;
                 string spoolError=spoolFailures>0?$" · ошибок буфера {spoolFailures}":string.Empty;
+                string sqliteFailures=transientSqliteFailures+permanentSqliteFailures+unknownSqliteFailures>0
+                    ?$" · SQLite сбои: врем. {transientSqliteFailures}, пост. {permanentSqliteFailures}, проч. {unknownSqliteFailures}"
+                    :string.Empty;
+                string quarantineStatus=quarantinedBatches>0?$" · карантин {quarantinedBatches}":string.Empty;
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
                     : string.Empty;
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{error}";
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{sqliteFailures}{quarantineStatus}{error}";
             }
             else if(_telemetryInitializationError is { } storageError)
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}";
