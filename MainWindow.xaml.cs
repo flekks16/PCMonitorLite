@@ -1072,21 +1072,35 @@ public partial class MainWindow : Window
         NetworkMiniHistory.Children.Clear();
         var samples=_networkHistory.ToArray();
         if(samples.Length<2||NetworkMiniHistory.ActualWidth<2||NetworkMiniHistory.ActualHeight<2)return;
-        double max=samples.SelectMany(p=>new[]{p.Down,p.Up}).Where(v=>v.HasValue&&double.IsFinite(v.Value)).Select(v=>v!.Value).DefaultIfEmpty(0).Max();
+
+        double max=0;
+        foreach(var sample in samples)
+        {
+            if(sample.Down.HasValue&&double.IsFinite(sample.Down.Value))
+                max=Math.Max(max,sample.Down.Value);
+            if(sample.Up.HasValue&&double.IsFinite(sample.Up.Value))
+                max=Math.Max(max,sample.Up.Value);
+        }
         if(max<=0)return;
-        DrawNetworkSeries(samples.Select(p=>p.Down).ToArray(),Brushes.MediumPurple,max);
-        DrawNetworkSeries(samples.Select(p=>p.Up).ToArray(),Brushes.Plum,max);
+
+        DrawNetworkSeries(samples,true,Brushes.MediumPurple,max);
+        DrawNetworkSeries(samples,false,Brushes.Plum,max);
     }
 
-    private void DrawNetworkSeries(double?[] values,Brush brush,double max)
+    private void DrawNetworkSeries(
+        IReadOnlyList<(double? Down,double? Up)> samples,
+        bool download,
+        Brush brush,
+        double max)
     {
         Polyline? segment=null;
-        for(int i=0;i<values.Length;i++)
+        for(int i=0;i<samples.Count;i++)
         {
-            if(!values[i].HasValue||!double.IsFinite(values[i]!.Value)){segment=null;continue;}
+            double? value=download?samples[i].Down:samples[i].Up;
+            if(!value.HasValue||!double.IsFinite(value.Value)){segment=null;continue;}
             if(segment is null){segment=new Polyline{Stroke=brush,StrokeThickness=1.4,Opacity=.9};NetworkMiniHistory.Children.Add(segment);}
-            double px=i/(double)Math.Max(1,values.Length-1)*NetworkMiniHistory.ActualWidth;
-            double py=NetworkMiniHistory.ActualHeight-Math.Clamp(values[i]!.Value/max,0,1)*NetworkMiniHistory.ActualHeight;
+            double px=i/(double)Math.Max(1,samples.Count-1)*NetworkMiniHistory.ActualWidth;
+            double py=NetworkMiniHistory.ActualHeight-Math.Clamp(value.Value/max,0,1)*NetworkMiniHistory.ActualHeight;
             segment.Points.Add(new Point(px,py));
         }
     }
@@ -1396,9 +1410,23 @@ public partial class MainWindow : Window
 
     private void DrawMiniHistories()
     {
-        // These graphs display only the latest 120 readings; avoid copying all 900 retained samples.
-        DrawMiniHistory(CpuMiniHistory,_history.TakeLast(120).Select(x=>x.CpuTemp).ToArray(),Brushes.MediumPurple);
-        DrawMiniHistory(GpuMiniHistory,_history.TakeLast(120).Select(x=>x.GpuTemp).ToArray(),Brushes.MediumPurple);
+        // Build both 120-point series in one queue pass without LINQ iterator allocations.
+        int count=Math.Min(120,_history.Count);
+        int skip=_history.Count-count;
+        var cpuValues=new double?[count];
+        var gpuValues=new double?[count];
+        int sourceIndex=0;
+        int targetIndex=0;
+        foreach(var sample in _history)
+        {
+            if(sourceIndex++<skip)continue;
+            cpuValues[targetIndex]=sample.CpuTemp;
+            gpuValues[targetIndex]=sample.GpuTemp;
+            targetIndex++;
+        }
+
+        DrawMiniHistory(CpuMiniHistory,cpuValues,Brushes.MediumPurple);
+        DrawMiniHistory(GpuMiniHistory,gpuValues,Brushes.MediumPurple);
     }
 
     private static void DrawMiniHistory(Canvas canvas,double?[] values,Brush brush)
