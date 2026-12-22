@@ -27,14 +27,7 @@ internal sealed class HardwareMonitorService
 {
     private static readonly TimeSpan PollInterval=TimeSpan.FromSeconds(1);
     private readonly object _snapshotSync=new();
-    private readonly Computer _computer=new()
-    {
-        IsCpuEnabled=true,
-        IsGpuEnabled=true,
-        IsMemoryEnabled=true,
-        IsStorageEnabled=true,
-        IsNetworkEnabled=true
-    };
+    private Computer? _computer;
     private readonly HardwareUpdateRetryPolicy<IHardware> _retryPolicy=new();
     private CancellationTokenSource? _shutdown;
     private Task? _workerTask;
@@ -73,6 +66,15 @@ internal sealed class HardwareMonitorService
     {
         try
         {
+            // Construct and use the LibreHardwareMonitor Computer exclusively on this worker.
+            _computer=new Computer
+            {
+                IsCpuEnabled=true,
+                IsGpuEnabled=true,
+                IsMemoryEnabled=true,
+                IsStorageEnabled=true,
+                IsNetworkEnabled=true
+            };
             _computer.Open();
             while(!cancellationToken.IsCancellationRequested)
             {
@@ -111,7 +113,7 @@ internal sealed class HardwareMonitorService
             // Never race Computer.Close() against a sensor update.
             try
             {
-                _computer.Close();
+                _computer?.Close();
             }
             catch(Exception ex)
             {
@@ -122,12 +124,13 @@ internal sealed class HardwareMonitorService
 
     private void PollHardware()
     {
-        _retryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
+        var computer=_computer??throw new InvalidOperationException("Hardware monitor is not initialized.");
+        _retryPolicy.RetainOnly(EnumerateHardware(computer.Hardware));
         var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
-        _computer.Accept(visitor);
+        computer.Accept(visitor);
 
         var sensors=new List<HardwareSensorSnapshot>();
-        CollectSensors(_computer.Hardware,visitor.FailedHardware,false,sensors);
+        CollectSensors(computer.Hardware,visitor.FailedHardware,false,sensors);
         Publish(new HardwareMonitorSnapshot(
             DateTimeOffset.UtcNow,
             Array.AsReadOnly(sensors.ToArray()),
