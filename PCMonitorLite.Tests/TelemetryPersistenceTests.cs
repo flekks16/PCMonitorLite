@@ -174,6 +174,26 @@ public sealed class TelemetryWriterTests
     }
 
     [Fact]
+    public async Task DisposeAsync_ConcurrentCallsShareDrainTask()
+    {
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(store, queueCapacity: 2);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("concurrent-dispose")));
+        await store.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task firstDispose = writer.DisposeAsync().AsTask();
+        Task secondDispose = writer.DisposeAsync().AsTask();
+        Assert.Same(firstDispose, secondDispose);
+
+        store.ReleaseFirstWrite.TrySetResult();
+        await Task.WhenAll(firstDispose, secondDispose);
+
+        Assert.Equal(1, store.SavedBatchCount);
+        Assert.Equal(0, writer.DroppedSampleCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
     public async Task TryEnqueueBatch_WhenQueueIsFull_RejectsAndCountsWholeBatch()
     {
         var store = new BlockingTelemetryStore();
@@ -187,6 +207,21 @@ public sealed class TelemetryWriterTests
         store.ReleaseFirstWrite.TrySetResult();
         await writer.DisposeAsync();
         Assert.Equal(2, store.SavedBatchCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Writer_CountsSamplesAfterPermanentStoreFailure()
+    {
+        var store = new PermanentFailureTelemetryStore();
+        var writer = new TelemetryWriter(store, queueCapacity: 2, maxAttempts: 2);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("permanent-failure", count: 3)));
+
+        await writer.DisposeAsync();
+
+        Assert.Equal(2, store.AttemptCount);
+        Assert.Equal(3, writer.FailedSampleCount);
+        Assert.Contains("failed after 2 attempts", writer.LastError);
         await store.DisposeAsync();
     }
 
@@ -230,6 +265,31 @@ public sealed class TelemetryWriterTests
                 FirstWriteStarted.TrySetResult();
                 await ReleaseFirstWrite.Task.WaitAsync(cancellationToken);
             }
+        }
+
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetryMetricDefinition>>(Array.Empty<TelemetryMetricDefinition>());
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+
+        public Task<int> DeleteSamplesBeforeAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class PermanentFailureTelemetryStore : ITelemetryStore
+    {
+        private int _attemptCount;
+        public int AttemptCount => Volatile.Read(ref _attemptCount);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task SaveBatchAsync(IReadOnlyCollection<TelemetryWrite> batch, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _attemptCount);
+            throw new IOException("Simulated permanent storage failure.");
         }
 
         public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(CancellationToken cancellationToken = default)
