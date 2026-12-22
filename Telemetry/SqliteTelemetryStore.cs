@@ -57,7 +57,7 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             var versionResult = await versionCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             var schemaVersion = Convert.ToInt32(versionResult, System.Globalization.CultureInfo.InvariantCulture);
 
-            if (schemaVersion > 1)
+            if (schemaVersion > 2)
                 throw new InvalidOperationException($"Database schema version {schemaVersion} is newer than this application supports.");
 
             if (schemaVersion == 0)
@@ -90,7 +90,24 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                     CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Time
                         ON TelemetrySamples (TimestampUtcMs);
 
-                    PRAGMA user_version = 1;
+                    ALTER TABLE TelemetrySamples ADD COLUMN EventId TEXT NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS IX_TelemetrySamples_EventId
+                        ON TelemetrySamples (EventId) WHERE EventId IS NOT NULL;
+                    PRAGMA user_version = 2;
+                    """;
+                await migrationCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else if (schemaVersion == 1)
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                await using var migrationCommand = connection.CreateCommand();
+                migrationCommand.Transaction = (SqliteTransaction)transaction;
+                migrationCommand.CommandText = """
+                    ALTER TABLE TelemetrySamples ADD COLUMN EventId TEXT NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS IX_TelemetrySamples_EventId
+                        ON TelemetrySamples (EventId) WHERE EventId IS NOT NULL;
+                    PRAGMA user_version = 2;
                     """;
                 await migrationCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -145,13 +162,15 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             await using var sampleCommand = connection.CreateCommand();
             sampleCommand.Transaction = transaction;
             sampleCommand.CommandText = """
-                INSERT INTO TelemetrySamples (MetricId, TimestampUtcMs, Value, Status)
-                VALUES ($id, $timestamp, $value, $status);
+                INSERT INTO TelemetrySamples (MetricId, TimestampUtcMs, Value, Status, EventId)
+                VALUES ($id, $timestamp, $value, $status, $eventId)
+                ON CONFLICT(EventId) DO NOTHING;
                 """;
             var sampleId = sampleCommand.Parameters.Add("$id", SqliteType.Text);
             var timestamp = sampleCommand.Parameters.Add("$timestamp", SqliteType.Integer);
             var value = sampleCommand.Parameters.Add("$value", SqliteType.Real);
             var status = sampleCommand.Parameters.Add("$status", SqliteType.Integer);
+            var eventId = sampleCommand.Parameters.Add("$eventId", SqliteType.Text);
 
             // Stage state changes locally. The in-memory cache is updated only after
             // the transaction commits, so a failed batch can never suppress a retry.
@@ -188,6 +207,9 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 timestamp.Value = timestampUtcMs;
                 value.Value = item.Sample.Value.HasValue ? item.Sample.Value.Value : DBNull.Value;
                 status.Value = (int)item.Sample.Status;
+                eventId.Value = item.EventId == Guid.Empty
+                    ? Guid.NewGuid().ToString("N")
+                    : item.EventId.ToString("N");
                 await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
                 pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
