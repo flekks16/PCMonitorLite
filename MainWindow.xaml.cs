@@ -411,10 +411,8 @@ public partial class MainWindow : Window
                 // reuse these references without rescanning the full sensor collection.
                 _cachedCpuTemperatureSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature);
-                _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
-                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Load);
-                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")
-                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Clock);
+                _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
+                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1");
                 _cachedCpuPowerSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Power);
                 _cachedGpuTemperatureSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
@@ -720,11 +718,15 @@ public partial class MainWindow : Window
                 long permanentSqliteFailures=telemetryWriter.PermanentSqliteFailureCount;
                 long unknownSqliteFailures=telemetryWriter.UnknownSqliteFailureCount;
                 int quarantinedBatches=telemetryWriter.SpoolQuarantinedBatchCount;
+                int startupRecoveryFailures=telemetryWriter.SpoolStartupRecoveryFailureCount;
                 string storageState=_telemetryStoreReady?"SQLite":"SQLite недоступна";
                 string bufferStatus=bufferedBatches>0
                     ?$" · резерв {bufferedBatches} пак. / {bufferedKilobytes} КБ"
                     :_telemetrySpool is null?" · резервный буфер недоступен":string.Empty;
                 string spoolError=spoolFailures>0?$" · ошибок буфера {spoolFailures}":string.Empty;
+                string spoolRecoveryError=startupRecoveryFailures>0
+                    ?$" · ошибок восстановления буфера {startupRecoveryFailures}"
+                    :string.Empty;
                 string sqliteFailures=transientSqliteFailures+permanentSqliteFailures+unknownSqliteFailures>0
                     ?$" · SQLite сбои: врем. {transientSqliteFailures}, пост. {permanentSqliteFailures}, проч. {unknownSqliteFailures}"
                     :string.Empty;
@@ -732,7 +734,7 @@ public partial class MainWindow : Window
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
                     : string.Empty;
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{sqliteFailures}{quarantineStatus}{error}{hardwareStatus}";
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{spoolRecoveryError}{sqliteFailures}{quarantineStatus}{error}{hardwareStatus}";
             }
             else if(_telemetryInitializationError is { } storageError)
             {

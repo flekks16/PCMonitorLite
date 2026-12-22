@@ -75,6 +75,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public int SpoolPendingBatchCount => Volatile.Read(ref _spool)?.PendingBatchCount ?? 0;
     public long SpoolPendingBytes => Volatile.Read(ref _spool)?.PendingBytes ?? 0;
     public int SpoolQuarantinedBatchCount => Volatile.Read(ref _spool)?.QuarantinedBatchCount ?? 0;
+    public int SpoolStartupRecoveryFailureCount => Volatile.Read(ref _spool)?.StartupRecoveryFailureCount ?? 0;
     public string? LastError => Volatile.Read(ref _lastError);
     public bool IsWorkerStopped => _workerTask.IsCompleted;
 

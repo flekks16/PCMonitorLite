@@ -39,6 +39,20 @@ public static class GameProcessDetector
         "itch", "Xbox"
     };
 
+    // Process names differ from the display names used in launcher registry metadata.
+    // Reject launcher executables before testing their path against installed-game roots.
+    private static readonly HashSet<string> LauncherProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Steam", "steamwebhelper",
+        "EpicGamesLauncher", "EpicWebHelper",
+        "EADesktop", "EALauncher", "EABackgroundService",
+        "UbisoftConnect", "upc", "Uplay",
+        "GalaxyClient", "Battle.net", "Agent",
+        "RockstarService", "AmazonGames",
+        "RiotClientServices", "RiotClientUx",
+        "itch", "XboxApp", "FortniteLauncher", "LeagueClient"
+    };
+
     private static readonly object CacheLock = new();
     private static string[] _installedGameDirectories = Array.Empty<string>();
     private static DateTime _nextRefreshUtc = DateTime.MinValue;
@@ -50,6 +64,9 @@ public static class GameProcessDetector
         int processId, uint foregroundProcessId, string? processName, string? executablePath)
     {
         if (processId <= 0 || (uint)processId != foregroundProcessId)
+            return false;
+
+        if (IsLauncherProcessName(processName))
             return false;
 
         if (!string.IsNullOrWhiteSpace(processName) && KnownProcessNames.Contains(processName))
@@ -66,6 +83,9 @@ public static class GameProcessDetector
 
         return false;
     }
+
+    public static bool IsLauncherProcessName(string? processName)
+        => !string.IsNullOrWhiteSpace(processName) && LauncherProcessNames.Contains(processName);
 
     public static bool IsPathWithinDirectory(string path, string directory)
     {

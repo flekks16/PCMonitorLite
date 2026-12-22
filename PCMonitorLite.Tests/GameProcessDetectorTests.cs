@@ -51,6 +51,21 @@ public sealed class GameProcessDetectorTests
         Assert.False(GameProcessDetector.IsForegroundGame(123, 123, processName));
     }
 
+    [Theory]
+    [InlineData("EpicGamesLauncher")]
+    [InlineData("EpicWebHelper")]
+    [InlineData("Steam")]
+    [InlineData("RiotClientServices")]
+    [InlineData("UbisoftConnect")]
+    [InlineData("GalaxyClient")]
+    public void IsLauncherProcessName_RecognizesLauncherExecutables(string processName)
+    {
+        Assert.True(GameProcessDetector.IsLauncherProcessName(processName));
+        Assert.False(GameProcessDetector.IsForegroundGame(
+            123, 123, processName,
+            @"C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"));
+    }
+
     [Fact]
     public void IsPathWithinDirectory_NormalizesDotSegmentsAndRejectsSiblingPrefix()
     {

@@ -276,6 +276,12 @@ internal sealed class HardwareMonitorService
                         try
                         {
                             value=sensor.Value;
+                            if(value.HasValue&&!HardwareSensorValueValidator.IsValid(sensorType,value.Value))
+                            {
+                                sensorUpdateFailed=true;
+                                Debug.WriteLine($"Sensor '{sensorName}' returned an invalid {sensorType} value: {value.Value}.");
+                                value=null;
+                            }
                         }
                         catch(Exception ex)
                         {
@@ -379,4 +385,27 @@ internal sealed class UpdateVisitor:IVisitor
 
     public void VisitSensor(ISensor sensor){}
     public void VisitParameter(IParameter parameter){}
+}
+
+
+/// <summary>
+/// Rejects finite but physically invalid values before they can reach the dashboard or telemetry store.
+/// Units that can legitimately be signed (for example temperature, voltage, and current) are left unrestricted.
+/// </summary>
+public static class HardwareSensorValueValidator
+{
+    public static bool IsValid(SensorType sensorType, float value)
+    {
+        if (!float.IsFinite(value))
+            return false;
+
+        return sensorType switch
+        {
+            SensorType.Load or SensorType.Control or SensorType.Level or SensorType.Humidity
+                => value is >= 0f and <= 100f,
+            SensorType.Clock or SensorType.Frequency or SensorType.Data or SensorType.SmallData or SensorType.Fan
+                => value >= 0f,
+            _ => true
+        };
+    }
 }
