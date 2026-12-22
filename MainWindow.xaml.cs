@@ -1377,8 +1377,8 @@ public partial class MainWindow : Window
         {
             // Finish an in-flight ping before closing the writer so its final
             // telemetry samples cannot race with queue completion.
-            if(_networkUpdateTask is not null)
-                await _networkUpdateTask;
+            // Network statistics collection is read-only and runs off the UI thread.
+            // Do not block shutdown on a potentially stalled Windows network API.
             if(_networkPingTask is not null)
                 await _networkPingTask;
         }
