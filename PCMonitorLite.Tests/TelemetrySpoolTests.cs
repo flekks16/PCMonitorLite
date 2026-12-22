@@ -224,6 +224,24 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public void Spool_RecoveryEnforcesConfiguredPendingBatchLimit()
+    {
+        string directory = CreateTempDirectory();
+        string firstPath = Path.Combine(directory, "00000000000000000001.pending");
+        string secondPath = Path.Combine(directory, "00000000000000000002.pending");
+        File.WriteAllText(firstPath, JsonSerializer.Serialize(CreateBatch("recovered-first")));
+        File.WriteAllText(secondPath, JsonSerializer.Serialize(CreateBatch("recovered-second")));
+
+        var spool = new TelemetrySpool(directory, maxPendingBytes: 1024 * 1024, maxPendingBatches: 1);
+
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.InRange(spool.PendingBytes, 1, 1024 * 1024);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Equal(1, Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt").Length);
+        Assert.Equal(0, spool.StartupRecoveryFailureCount);
+    }
+
+    [Fact]
     public void Spool_EnforcesBatchLimitWithoutReplacingExistingData()
     {
         string directory = CreateTempDirectory();
