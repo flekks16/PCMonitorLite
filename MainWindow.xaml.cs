@@ -55,7 +55,7 @@ public partial class MainWindow : Window
         catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
-        _retentionTimer.Tick += (_,_) => _retentionCleanupTask=CleanupTelemetryRetentionAsync();
+        _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
         UpdateReadings(); UpdateProcesses();
     }
     private async void Window_Loaded(object sender,RoutedEventArgs e)
