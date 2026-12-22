@@ -73,13 +73,11 @@ public sealed class TelemetrySpoolTests
     public async Task Spool_ContinuesPastCorruptBatchWhenQuarantineIsUnavailable()
     {
         string directory = CreateTempDirectory();
-        var spool = new TelemetrySpool(directory);
-        Assert.True(spool.TryEnqueue(CreateBatch("corrupt"), out var firstError), firstError);
-        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
-
         await File.WriteAllTextAsync(
             Path.Combine(directory, "00000000000000000001.pending"),
             "{ invalid JSON");
+        var spool = new TelemetrySpool(directory);
+        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
 
         string quarantineDirectory = spool.QuarantineDirectory;
         Directory.Delete(quarantineDirectory);
@@ -188,12 +186,11 @@ public sealed class TelemetrySpoolTests
     public async Task Writer_ContinuesReplayWhenQuarantineIsUnavailableAndRecoversLater()
     {
         string directory = CreateTempDirectory();
-        var spool = new TelemetrySpool(directory);
-        Assert.True(spool.TryEnqueue(CreateBatch("corrupt"), out var firstError), firstError);
-        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
         await File.WriteAllTextAsync(
             Path.Combine(directory, "00000000000000000001.pending"),
             "{ invalid JSON");
+        var spool = new TelemetrySpool(directory);
+        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
 
         string quarantineDirectory = spool.QuarantineDirectory;
         Directory.Delete(quarantineDirectory);
@@ -211,7 +208,7 @@ public sealed class TelemetrySpoolTests
         Assert.True(writer.TryEnqueueBatch(CreateBatch("new-live-batch")));
         await WaitUntilAsync(() => store.SavedMetricIds.Contains("later-valid"));
         await WaitUntilAsync(() => spool.PendingBatchCount == 2);
-        Assert.Contains("could not be quarantined", writer.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("could not be quarantined", writer.LastError ?? string.Empty);
 
         File.Delete(quarantineDirectory);
         Directory.CreateDirectory(quarantineDirectory);
