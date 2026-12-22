@@ -1,6 +1,5 @@
 namespace PCMonitorLite.Hardware;
 
-internal sealed record SafeEnumerationResult<T>(IReadOnlyList<T> Items,bool IsComplete,Exception? Error=null);
 internal readonly record struct SafeEnumerationStatus(bool IsComplete,Exception? Error);
 
 /// <summary>
@@ -11,12 +10,13 @@ internal static class SafeEnumeration
 {
     public static void RetainOnlyIfComplete<T>(
         HardwareUpdateRetryPolicy<T> retryPolicy,
-        SafeEnumerationResult<T> snapshot) where T:class
+        IEnumerable<T> activeItems,
+        bool isComplete) where T:class
     {
         ArgumentNullException.ThrowIfNull(retryPolicy);
-        ArgumentNullException.ThrowIfNull(snapshot);
-        if(snapshot.IsComplete)
-            retryPolicy.RetainOnly(snapshot.Items);
+        ArgumentNullException.ThrowIfNull(activeItems);
+        if(isComplete)
+            retryPolicy.RetainOnly(activeItems);
     }
 
     public static SafeEnumerationStatus ForEach<T>(
@@ -43,13 +43,5 @@ internal static class SafeEnumeration
         {
             return new SafeEnumerationStatus(false,ex);
         }
-    }
-
-    public static SafeEnumerationResult<T> Snapshot<T>(Func<IEnumerable<T>> getItems)
-    {
-        ArgumentNullException.ThrowIfNull(getItems);
-        var items=new List<T>();
-        SafeEnumerationStatus status=ForEach(getItems,items.Add);
-        return new SafeEnumerationResult<T>(items,status.IsComplete,status.Error);
     }
 }

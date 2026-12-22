@@ -191,15 +191,17 @@ internal sealed class HardwareMonitorService
     private void PollHardware()
     {
         var computer=_computer??throw new InvalidOperationException("Hardware monitor is not initialized.");
-        bool enumerationIncomplete=false;
-        var parentByHardware=new Dictionary<IHardware,IHardware?>(ReferenceEqualityComparer.Instance);
-        var hardware=EnumerateHardwareSnapshot(()=>computer.Hardware,null,parentByHardware,ref enumerationIncomplete);
+        var parentByHardware=new Dictionary<IHardware,IHardware?>(32,ReferenceEqualityComparer.Instance);
+        var hardware=new List<IHardware>(32);
+        bool hardwareEnumerationComplete=EnumerateHardwareSnapshot(
+            ()=>computer.Hardware,
+            null,
+            parentByHardware,
+            hardware);
 
         // A partial hardware tree must not evict retry state for devices whose
         // parent collection could not be enumerated in this poll.
-        SafeEnumeration.RetainOnlyIfComplete(
-            _retryPolicy,
-            new SafeEnumerationResult<IHardware>(hardware,!enumerationIncomplete));
+        SafeEnumeration.RetainOnlyIfComplete(_retryPolicy,hardware,hardwareEnumerationComplete);
 
         var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
         foreach(var device in hardware)
@@ -211,14 +213,14 @@ internal sealed class HardwareMonitorService
                 visitor.VisitHardware(device);
         }
 
-        var sensors=new List<HardwareSensorSnapshot>();
-        CollectSensors(hardware,visitor.FailedHardware,sensors,ref enumerationIncomplete);
+        var sensors=new List<HardwareSensorSnapshot>(128);
+        bool sensorEnumerationComplete=CollectSensors(hardware,visitor.FailedHardware,sensors);
         Publish(new HardwareMonitorSnapshot(
             DateTimeOffset.UtcNow,
             Array.AsReadOnly(sensors.ToArray()),
             visitor.FailedHardware.Count,
             null,
-            enumerationIncomplete));
+            !hardwareEnumerationComplete||!sensorEnumerationComplete));
     }
 
     private void Publish(HardwareMonitorSnapshot snapshot)
@@ -226,52 +228,41 @@ internal sealed class HardwareMonitorService
         lock(_snapshotSync)_latestSnapshot=snapshot;
     }
 
-    private static List<IHardware> EnumerateHardwareSnapshot(
+    private static bool EnumerateHardwareSnapshot(
         Func<IEnumerable<IHardware>> getHardware,
         IHardware? parent,
         IDictionary<IHardware,IHardware?> parentByHardware,
-        ref bool enumerationIncomplete)
+        ICollection<IHardware> destination)
     {
-        SafeEnumerationResult<IHardware> snapshot=SafeEnumeration.Snapshot(getHardware);
-        if(!snapshot.IsComplete)
+        bool childrenComplete=true;
+        SafeEnumerationStatus status=SafeEnumeration.ForEach(getHardware,device=>
         {
-            enumerationIncomplete=true;
-            Debug.WriteLine("Hardware collection could not be enumerated completely: "+snapshot.Error);
-        }
-
-        var result=new List<IHardware>(snapshot.Items.Count);
-        foreach(var device in snapshot.Items)
-        {
-            result.Add(device);
             parentByHardware[device]=parent;
-            List<IHardware> children=EnumerateHardwareSnapshot(
+            destination.Add(device);
+            if(!EnumerateHardwareSnapshot(
                 ()=>device.SubHardware,
                 device,
                 parentByHardware,
-                ref enumerationIncomplete);
-            result.AddRange(children);
-        }
+                destination))
+                childrenComplete=false;
+        });
 
-        return result;
+        if(!status.IsComplete)
+            Debug.WriteLine("Hardware collection could not be enumerated completely: "+status.Error);
+
+        return status.IsComplete&&childrenComplete;
     }
 
-    private static void CollectSensors(
+    private static bool CollectSensors(
         IReadOnlyList<IHardware> hardware,
         IReadOnlySet<IHardware> failedHardware,
-        ICollection<HardwareSensorSnapshot> destination,
-        ref bool enumerationIncomplete)
+        ICollection<HardwareSensorSnapshot> destination)
     {
+        bool complete=true;
         foreach(var device in hardware)
         {
             bool failed=failedHardware.Contains(device);
-            SafeEnumerationResult<ISensor> sensorSnapshot=SafeEnumeration.Snapshot(()=>device.Sensors);
-            if(!sensorSnapshot.IsComplete)
-            {
-                enumerationIncomplete=true;
-                Debug.WriteLine("A hardware sensor collection could not be enumerated completely: "+sensorSnapshot.Error);
-            }
-
-            foreach(var sensor in sensorSnapshot.Items)
+            SafeEnumerationStatus status=SafeEnumeration.ForEach(()=>device.Sensors,sensor=>
             {
                 try
                 {
@@ -305,11 +296,19 @@ internal sealed class HardwareMonitorService
                 }
                 catch(Exception ex)
                 {
-                    enumerationIncomplete=true;
+                    complete=false;
                     Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
                 }
+            });
+
+            if(!status.IsComplete)
+            {
+                complete=false;
+                Debug.WriteLine("A hardware sensor collection could not be enumerated completely: "+status.Error);
             }
         }
+
+        return complete;
     }
 
     private static string GetUnit(SensorType sensorType)

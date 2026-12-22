@@ -6,48 +6,62 @@ namespace PCMonitorLite.Tests;
 public sealed class SafeEnumerationTests
 {
     [Fact]
-    public void Snapshot_ReturnsAllItemsWhenEnumerationCompletes()
+    public void ForEach_VisitsAllItemsWhenEnumerationCompletes()
     {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot(()=>new[]{1,2,3});
+        var items=new List<int>();
+        SafeEnumerationStatus status=SafeEnumeration.ForEach(()=>new[]{1,2,3},items.Add);
 
-        Assert.True(result.IsComplete);
-        Assert.Equal(new[]{1,2,3},result.Items);
+        Assert.True(status.IsComplete);
+        Assert.Null(status.Error);
+        Assert.Equal(new[]{1,2,3},items);
     }
 
     [Fact]
-    public void Snapshot_PreservesItemsYieldedBeforeEnumeratorThrows()
+    public void ForEach_PreservesItemsYieldedBeforeEnumeratorThrows()
     {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot<int>(()=>ThrowAfterFirstItem());
+        var items=new List<int>();
+        SafeEnumerationStatus status=SafeEnumeration.ForEach<int>(()=>ThrowAfterFirstItem(),items.Add);
 
-        Assert.False(result.IsComplete);
-        Assert.Equal(new[]{7},result.Items);
-        Assert.IsType<InvalidOperationException>(result.Error);
+        Assert.False(status.IsComplete);
+        Assert.IsType<InvalidOperationException>(status.Error);
+        Assert.Equal(new[]{7},items);
     }
 
     [Fact]
-    public void Snapshot_ReportsIncompleteWhenCollectionFactoryThrows()
+    public void ForEach_ReportsIncompleteWhenCollectionFactoryThrows()
     {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot<int>(()=>throw new InvalidOperationException("collection unavailable"));
+        SafeEnumerationStatus status=SafeEnumeration.ForEach<int>(
+            ()=>throw new InvalidOperationException("collection unavailable"),
+            _=>{});
 
-        Assert.False(result.IsComplete);
-        Assert.Empty(result.Items);
-        Assert.IsType<InvalidOperationException>(result.Error);
+        Assert.False(status.IsComplete);
+        Assert.IsType<InvalidOperationException>(status.Error);
     }
 
     [Fact]
-    public void Snapshot_ReportsNullCollectionAsIncomplete()
+    public void ForEach_ReportsNullCollectionAsIncomplete()
     {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot<int>(()=>null!);
+        SafeEnumerationStatus status=SafeEnumeration.ForEach<int>(()=>null!,_=>{});
 
-        Assert.False(result.IsComplete);
-        Assert.Empty(result.Items);
-        Assert.IsType<InvalidOperationException>(result.Error);
+        Assert.False(status.IsComplete);
+        Assert.IsType<InvalidOperationException>(status.Error);
     }
 
-    private static IEnumerable<int> ThrowAfterFirstItem()
+    [Fact]
+    public void ForEach_PreservesEarlierItemsWhenCallbackThrows()
     {
-        yield return 7;
-        throw new InvalidOperationException("enumeration interrupted");
+        var items=new List<int>();
+        SafeEnumerationStatus status=SafeEnumeration.ForEach(
+            ()=>new[]{1,2,3},
+            item=>
+            {
+                if(item==2)throw new InvalidOperationException("processing failed");
+                items.Add(item);
+            });
+
+        Assert.False(status.IsComplete);
+        Assert.IsType<InvalidOperationException>(status.Error);
+        Assert.Equal(new[]{1},items);
     }
 
     [Fact]
@@ -59,9 +73,7 @@ public sealed class SafeEnumerationTests
         DateTimeOffset now=DateTimeOffset.UtcNow;
         policy.RecordFailure(previouslyFailed,now);
 
-        SafeEnumeration.RetainOnlyIfComplete(
-            policy,
-            new SafeEnumerationResult<object>(new[]{currentlyVisible},false));
+        SafeEnumeration.RetainOnlyIfComplete(policy,new[]{currentlyVisible},false);
 
         Assert.Equal(1,policy.GetConsecutiveFailures(previouslyFailed));
         Assert.Equal(0,policy.GetConsecutiveFailures(currentlyVisible));
@@ -75,63 +87,8 @@ public sealed class SafeEnumerationTests
         object detached=new();
         policy.RecordFailure(detached,DateTimeOffset.UtcNow);
 
-        SafeEnumeration.RetainOnlyIfComplete(
-            policy,
-            new SafeEnumerationResult<object>(new[]{attached},true));
+        SafeEnumeration.RetainOnlyIfComplete(policy,new[]{attached},true);
 
         Assert.Equal(0,policy.GetConsecutiveFailures(detached));
-    }
-
-    [Fact]
-    public void Snapshot_ReportsIncompleteWhenEnumeratorCurrentThrows()
-    {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot(
-            ()=>new ThrowingEnumeratorEnumerable(throwFromCurrent:true,throwFromDispose:false));
-
-        Assert.False(result.IsComplete);
-        Assert.Empty(result.Items);
-        Assert.IsType<InvalidOperationException>(result.Error);
-    }
-
-    [Fact]
-    public void Snapshot_PreservesItemsAndReportsIncompleteWhenEnumeratorDisposeThrows()
-    {
-        SafeEnumerationResult<int> result=SafeEnumeration.Snapshot(
-            ()=>new ThrowingEnumeratorEnumerable(throwFromCurrent:false,throwFromDispose:true));
-
-        Assert.False(result.IsComplete);
-        Assert.Equal(new[]{11},result.Items);
-        Assert.IsType<InvalidOperationException>(result.Error);
-    }
-
-    private sealed class ThrowingEnumeratorEnumerable(bool throwFromCurrent,bool throwFromDispose):IEnumerable<int>
-    {
-        public IEnumerator<int> GetEnumerator()=>new ThrowingEnumerator(throwFromCurrent,throwFromDispose);
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
-    }
-
-    private sealed class ThrowingEnumerator(bool throwFromCurrent,bool throwFromDispose):IEnumerator<int>
-    {
-        private bool _yielded;
-        public int Current
-        {
-            get
-            {
-                if(throwFromCurrent)throw new InvalidOperationException("Current failed.");
-                return 11;
-            }
-        }
-        object System.Collections.IEnumerator.Current=>Current;
-        public bool MoveNext()
-        {
-            if(_yielded)return false;
-            _yielded=true;
-            return true;
-        }
-        public void Reset()=>throw new NotSupportedException();
-        public void Dispose()
-        {
-            if(throwFromDispose)throw new InvalidOperationException("Dispose failed.");
-        }
     }
 }
