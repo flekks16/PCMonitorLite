@@ -140,6 +140,21 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public void Spool_RejectsWritesWithoutStableEventIds()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var write = new TelemetryWrite(
+            new TelemetryMetricDefinition("metric", "metric", "Test", "Metric", "unit"),
+            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.Available));
+
+        Assert.False(spool.TryEnqueue(new[] { write }, out var error));
+        Assert.Contains("invalid metric or sample", error ?? string.Empty);
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Empty(Directory.GetFiles(directory, "*.pending"));
+    }
+
+    [Fact]
     public void Spool_RejectsInvalidTelemetryBeforeWritingItToDisk()
     {
         string directory = CreateTempDirectory();
@@ -620,7 +635,8 @@ public sealed class TelemetrySpoolTests
         {
             new TelemetryWrite(
                 new TelemetryMetricDefinition(id, id, "Test", id, "unit"),
-                new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available))
+                new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available),
+                Guid.NewGuid())
         };
     }
 
