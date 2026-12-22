@@ -13,7 +13,7 @@ dotnet publish PCMonitorLite.csproj -c Release -r win-x64 --self-contained true 
 if errorlevel 1 goto failed
 echo.
 echo Build complete. EXE:
-echo bin\Release\net8.0-windows\win-x64\publish\PCMonitorLite.exe
+echo bin\Release\net8.0-windows\win-x64\publish\flekks.exe
 pause
 exit /b 0
 :failed
