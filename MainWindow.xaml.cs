@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private SystemDriveSnapshot? _systemDriveSnapshot;
     private Task? _systemDriveRefreshTask;
     private DateTime? _lastSystemDriveTelemetryObservedAt;
+    private DateTimeOffset? _lastHardwareTelemetryObservedAt;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -357,10 +358,10 @@ public partial class MainWindow : Window
             // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
             // Never silently substitute a per-core or unrelated load sensor.
             var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
-            if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.Identifier.ToString();
+            if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.MetricId;
             var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
                 ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core");
-            if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.Identifier.ToString();
+            if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.MetricId;
             float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
             float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
             float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
@@ -570,8 +571,6 @@ public partial class MainWindow : Window
             }
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
-    private DateTimeOffset? _lastHardwareTelemetryObservedAt;
-
     private void EnqueueTelemetrySnapshot(
         IReadOnlyCollection<HardwareSensorSnapshot> sensors,
         HardwareMonitorSnapshot? hardwareSnapshot,
