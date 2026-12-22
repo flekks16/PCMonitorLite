@@ -675,7 +675,7 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
 
         string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
-        DateTime? networkTelemetryTimestamp=null;
+        DateTimeOffset? networkTelemetryTimestamp=null;
         if(_currentNetworkObservedAt.HasValue
             &&_currentNetworkObservedAt!=_lastNetworkTelemetryObservedAt)
         {
