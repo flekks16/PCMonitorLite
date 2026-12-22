@@ -53,7 +53,8 @@ public sealed class TelemetrySpool
             catch (UnauthorizedAccessException) { }
         }
 
-        foreach (string file in Directory.EnumerateFiles(_directory, "*.pending"))
+        foreach (string file in Directory.EnumerateFiles(_directory, "*.pending")
+                     .OrderBy(path => Path.GetFileNameWithoutExtension(path), StringComparer.Ordinal))
         {
             string name = Path.GetFileNameWithoutExtension(file);
             if (!long.TryParse(name, System.Globalization.NumberStyles.None,
