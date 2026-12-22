@@ -75,6 +75,8 @@ public partial class MainWindow : Window
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
             UpdateTemperatureRing(CpuTempRing,cpuT); UpdateTemperatureRing(GpuTempRing,gpuT);
+            CpuExtraSensors.Text=FormatExtraSensors(sensors,HardwareType.Cpu);
+            GpuExtraSensors.Text=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd);
             CpuLoadBar.Visibility=cpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
             GpuLoadBar.Visibility=gpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
             if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
@@ -95,6 +97,29 @@ public partial class MainWindow : Window
     }
     private async void UpdateNetwork() { try { long rx=0,tx=0; foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) { if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue; var st=n.GetIPv4Statistics(); rx+=st.BytesReceived; tx+=st.BytesSent; } var now=DateTime.UtcNow; double sec=Math.Max((now-_lastNet).TotalSeconds,.1); if(_netPrimed) { NetDown.Text=$"↓ {Math.Max(0,rx-_lastRecv)/sec/1024:0} KB/s"; NetUp.Text=$"↑ {Math.Max(0,tx-_lastSent)/sec/1024:0} KB/s"; } _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true; if(!_pingPending && (now-_lastPing).TotalSeconds>=5) { _pingPending=true; _lastPing=now; try { using var ping=new Ping(); var reply=await ping.SendPingAsync("1.1.1.1",500); PingText.Text=reply.Status==IPStatus.Success?$"Ping {reply.RoundtripTime} ms":"Ping недоступен"; } catch { PingText.Text="Ping недоступен"; } finally { _pingPending=false; } } } catch { PingText.Text="Ping недоступен"; } }
     private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
+    private static string FormatExtraSensors(List<(HardwareType Type,ISensor Sensor)> sensors,params HardwareType[] hardwareTypes)
+    {
+        var items=sensors
+            .Where(x=>hardwareTypes.Contains(x.Type)
+                && x.Sensor.Value.HasValue
+                && x.Sensor.SensorType is SensorType.Temperature or SensorType.Clock or SensorType.Power)
+            .Select(x=>
+            {
+                string unit=x.Sensor.SensorType switch
+                {
+                    SensorType.Temperature=>"°C",
+                    SensorType.Clock=>"MHz",
+                    SensorType.Power=>"W",
+                    _=>string.Empty
+                };
+                return $"{x.Sensor.Name}: {x.Sensor.Value:0.0} {unit}";
+            })
+            .Distinct()
+            .Take(8)
+            .ToList();
+        return items.Count>0?string.Join(Environment.NewLine,items):"Дополнительные датчики не предоставлены оборудованием.";
+    }
+
     private static void UpdateTemperatureRing(System.Windows.Shapes.Path ring,float? temperature)
     {
         if(!temperature.HasValue || float.IsNaN(temperature.Value) || float.IsInfinity(temperature.Value))
