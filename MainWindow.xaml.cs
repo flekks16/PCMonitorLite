@@ -550,7 +550,7 @@ public partial class MainWindow : Window
                 {
                     entry.Value.History.Enqueue(available?current.Rpm:null);
                     while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
-                    DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
+                    DrawMiniMetric(entry.Value.Graph,entry.Value.History,Brushes.MediumPurple);
                 }
                 if(unavailable) unavailableFanChannels++;
                 else activeFanChannels++;
@@ -1213,10 +1213,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private static void DrawMiniMetric(Canvas canvas,double?[] values,Brush brush)
+    private static void DrawMiniMetric(Canvas canvas,Queue<double?> values,Brush brush)
     {
         canvas.Children.Clear();
-        if(values.Length<2||canvas.ActualWidth<2||canvas.ActualHeight<2)return;
+        int count=values.Count;
+        if(count<2||canvas.ActualWidth<2||canvas.ActualHeight<2)return;
+
+        // Enumerate the bounded queue directly. Converting it to an array every second
+        // allocated one temporary array per fan channel without adding any value.
         double max=0;
         foreach(double? value in values)
         {
@@ -1224,14 +1228,28 @@ public partial class MainWindow : Window
                 max=Math.Max(max,value.Value);
         }
         if(max<=0)return;
+
         Polyline? segment=null;
-        for(int i=0;i<values.Length;i++)
+        int index=0;
+        foreach(double? value in values)
         {
-            if(!values[i].HasValue||!double.IsFinite(values[i]!.Value)){segment=null;continue;}
-            if(segment is null){segment=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.9};canvas.Children.Add(segment);}
-            double px=i/(double)Math.Max(1,values.Length-1)*canvas.ActualWidth;
-            double py=canvas.ActualHeight-Math.Clamp(values[i]!.Value/max,0,1)*canvas.ActualHeight;
+            if(!value.HasValue||!double.IsFinite(value.Value))
+            {
+                segment=null;
+                index++;
+                continue;
+            }
+
+            if(segment is null)
+            {
+                segment=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.9};
+                canvas.Children.Add(segment);
+            }
+
+            double px=index/(double)Math.Max(1,count-1)*canvas.ActualWidth;
+            double py=canvas.ActualHeight-Math.Clamp(value.Value/max,0,1)*canvas.ActualHeight;
             segment.Points.Add(new Point(px,py));
+            index++;
         }
     }
     private async void UpdateProcesses()
