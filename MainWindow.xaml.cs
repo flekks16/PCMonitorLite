@@ -228,11 +228,11 @@ public partial class MainWindow : Window
             {
                 double driveTotal=drive.TotalSize/1073741824d, driveFree=drive.AvailableFreeSpace/1073741824d;
                 double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
-                DiskInfo.Text=$"{drive.Name} · занято {driveUsed:0.0} / {driveTotal:0.0} ГБ · свободно {driveFree:0.0} ГБ";
+                DiskInfo.Text=$"{drive.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
                 DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
                 var wearSensor=sensors.FirstOrDefault(s=>s.Type==HardwareType.Storage&&s.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)&&s.Sensor.Value.HasValue).Sensor;
                 DiskWear.Text=wearSensor?.Value is float wear?$"Износ ресурса: {wear:0}% использовано":"Износ ресурса: датчик недоступен";
-                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} ГБ ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} ГБ{Environment.NewLine}Общий объём: {driveTotal:0.0} ГБ{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
+                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
             }
             UpdateNetwork();
             EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
@@ -899,6 +899,7 @@ public partial class MainWindow : Window
         return matches.FirstOrDefault().Sensor;
     }
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
+    private static string FmtCapacity(double gigabytes)=>gigabytes>=1024?$"{gigabytes/1024:0.00} ТБ":$"{gigabytes:0.0} ГБ";
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
     {
