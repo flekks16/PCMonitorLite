@@ -127,6 +127,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
     private async Task<bool> TrySaveWithRetriesAsync(IReadOnlyCollection<TelemetryWrite> batch)
     {
+        Exception? lastException = null;
         for (var attempt = 1; attempt <= _maxAttempts; attempt++)
         {
             try
@@ -136,13 +137,14 @@ public sealed class TelemetryWriter : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                Volatile.Write(ref _lastError,
-                    $"Telemetry write attempt {attempt} failed: {ex.Message}");
+                lastException = ex;
                 if (attempt < _maxAttempts)
                     await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt)).ConfigureAwait(false);
             }
         }
 
+        Volatile.Write(ref _lastError,
+            $"Telemetry batch failed after {_maxAttempts} attempts: {lastException?.Message ?? "unknown storage error"}");
         return false;
     }
 
