@@ -193,7 +193,18 @@ public partial class MainWindow : Window
             float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used");
             float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
-            float? diskT=Find(sensors,HardwareType.Storage,SensorType.Temperature);
+            var storageSensors=EnumerateStorageSensors(_computer.Hardware,visitor.FailedHardware).ToList();
+            var diskTemperatureSource=storageSensors.FirstOrDefault(x=>
+                x.Sensor.SensorType==SensorType.Temperature
+                &&x.Sensor.Value.HasValue
+                &&float.IsFinite(x.Sensor.Value.Value));
+            float? diskT=diskTemperatureSource.Sensor?.Value;
+            var wearSensorSource=storageSensors.FirstOrDefault(x=>
+                x.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
+                &&x.Sensor.Value.HasValue
+                &&float.IsFinite(x.Sensor.Value.Value)
+                &&x.Sensor.Value.Value>=0
+                &&x.Sensor.Value.Value<=100);
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
@@ -230,9 +241,12 @@ public partial class MainWindow : Window
                 double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
                 DiskInfo.Text=$"{drive.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
                 DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
-                var wearSensor=sensors.FirstOrDefault(s=>s.Type==HardwareType.Storage&&s.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)&&s.Sensor.Value.HasValue).Sensor;
-                DiskWear.Text=wearSensor?.Value is float wear?$"Износ ресурса: {wear:0}% использовано":"Износ ресурса: датчик недоступен";
-                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
+                string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
+                string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
+                DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
+                    ?$"Износ датчика {wearDevice}: {wear:0}%"
+                    :"Износ ресурса: датчик недоступен";
+                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {drive.Name} и могут относиться к другому накопителю.";
             }
             UpdateNetwork();
             EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
@@ -880,6 +894,18 @@ public partial class MainWindow : Window
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
+    private static IEnumerable<(IHardware? Hardware,ISensor Sensor)> EnumerateStorageSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed)
+    {
+        foreach(var hardware in list)
+        {
+            if(failed.Contains(hardware))continue;
+            if(hardware.HardwareType==HardwareType.Storage)
+                foreach(var sensor in hardware.Sensors)
+                    yield return(hardware,sensor);
+            foreach(var sub in EnumerateStorageSensors(hardware.SubHardware,failed))
+                yield return sub;
+        }
+    }
     private static float? FindDataInGb(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,string sensorName)
     {
         // LibreHardwareMonitor SmallData sensors report MB, while Data sensors report GB.
