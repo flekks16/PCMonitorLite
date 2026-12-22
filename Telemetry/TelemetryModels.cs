@@ -30,4 +30,5 @@ public sealed record TelemetrySample(
 
 public sealed record TelemetryWrite(
     TelemetryMetricDefinition Metric,
-    TelemetrySample Sample);
+    TelemetrySample Sample,
+    Guid EventId = default);
