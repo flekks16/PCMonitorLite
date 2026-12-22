@@ -618,13 +618,19 @@ public partial class MainWindow : Window
             int failedHardwareCount=hardwareSnapshot?.FailedHardwareCount??0;
             string hardwareStatus=failedHardwareCount>0
                 ?$" · ошибки опроса датчиков: {failedHardwareCount}"
-                :hardwareSnapshot?.Error is { Length: > 0 } hardwareError
+                :string.Empty;
+            if(hardwareSnapshot?.EnumerationIncomplete==true)
+                hardwareStatus+=" · часть метаданных датчиков временно недоступна";
+            if(hardwareStatus.Length==0)
+            {
+                hardwareStatus=hardwareSnapshot?.Error is { Length: > 0 } hardwareError
                     ? " · "+hardwareError
                     :hardwareSnapshot is null
                         ? " · датчики инициализируются"
                         :DateTimeOffset.UtcNow-hardwareSnapshot.ObservedAt>TimeSpan.FromSeconds(3)
                             ? " · последнее измерение датчиков устарело"
                             :string.Empty;
+            }
 
             if(_telemetryWriter is { } telemetryWriter)
             {
