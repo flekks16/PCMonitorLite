@@ -1,4 +1,4 @@
-# PC Monitor Lite — спецификация пользователя, сборка 0.3
+# flekks — спецификация пользователя, сборка 0.3
 
 Приложение WPF для Windows 10/11 x64, ориентированное на MSI Sword 17 A11UD (i5-11400H / RTX 3050 Ti).
 
@@ -25,7 +25,7 @@
 - Настройки игры-only влияют на показ оверлея, но ручное включение F10 может быть отменено следующим опросом, если игра не распознана.
 
 ## Сборка
-Требуется .NET 8 SDK для Windows. Распакуйте архив и запустите `build-release.bat`. Результат: `bin\Release\net8.0-windows\win-x64\publish\PCMonitorLite.exe`.
+Требуется .NET 8 SDK для Windows. Распакуйте архив и запустите `build-release.bat`. Результат: `bin\Release\net8.0-windows\win-x64\publish\flekks.exe`.
 
 ```powershell
 dotnet restore
