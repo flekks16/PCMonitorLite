@@ -335,11 +335,17 @@ public sealed class TelemetryWriter : IAsyncDisposable
         {
             long failedBeforeSpooling = FailedSampleCount;
             long spoolFailuresBefore = SpoolFailureCount;
-            Task spoolTask = Task.Run(() =>
-            {
-                foreach (var batch in pendingBatches)
-                    PersistToSpool(batch);
-            });
+            // Use a dedicated thread for the rare emergency path so a saturated thread pool
+            // cannot prevent the final disk-spool attempt from starting.
+            Task spoolTask = Task.Factory.StartNew(
+                () =>
+                {
+                    foreach (var batch in pendingBatches)
+                        PersistToSpool(batch);
+                },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
             try
             {
