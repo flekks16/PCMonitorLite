@@ -72,6 +72,7 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(new[] { "first", "second" }, store.SavedMetricIds);
         Assert.Equal(0, spool.PendingBatchCount);
         Assert.Equal(0, writer.FailedSampleCount);
+        Assert.Null(writer.LastError);
         await store.DisposeAsync();
     }
 
