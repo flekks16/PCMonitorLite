@@ -1031,30 +1031,33 @@ public partial class MainWindow : Window
 
     private void DrawMiniHistories()
     {
-        DrawMiniHistory(CpuMiniHistory,_history.Select(x=>x.CpuTemp).ToArray(),Brushes.MediumPurple);
-        DrawMiniHistory(GpuMiniHistory,_history.Select(x=>x.GpuTemp).ToArray(),Brushes.MediumPurple);
+        // These graphs display only the latest 120 readings; avoid copying all 900 retained samples.
+        DrawMiniHistory(CpuMiniHistory,_history.TakeLast(120).Select(x=>x.CpuTemp).ToArray(),Brushes.MediumPurple);
+        DrawMiniHistory(GpuMiniHistory,_history.TakeLast(120).Select(x=>x.GpuTemp).ToArray(),Brushes.MediumPurple);
     }
 
     private static void DrawMiniHistory(Canvas canvas,double?[] values,Brush brush)
     {
         canvas.Children.Clear();
         if(values.Length<2 || canvas.ActualWidth<10 || canvas.ActualHeight<4)return;
-        int start=Math.Max(0,values.Length-120);
         double width=canvas.ActualWidth,height=canvas.ActualHeight;
         Polyline? segment=null;
-        for(int i=start;i<values.Length;i++)
+        for(int i=0;i<values.Length;i++)
         {
             var value=values[i];
-            if(!value.HasValue || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+            if(!value.HasValue || !double.IsFinite(value.Value))
             {
                 segment=null;
                 continue;
             }
-            segment??=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.85};
-            double x=(i-start)/(double)Math.Max(1,values.Length-start-1)*width;
+            if(segment is null)
+            {
+                segment=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.85};
+                canvas.Children.Add(segment);
+            }
+            double x=i/(double)Math.Max(1,values.Length-1)*width;
             double y=height-Math.Clamp(value.Value,0,100)/100d*height;
             segment.Points.Add(new Point(x,y));
-            if(!canvas.Children.Contains(segment))canvas.Children.Add(segment);
         }
     }
     private bool IsGameRunning()
