@@ -85,8 +85,11 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public bool TryAttachSpool(TelemetrySpool spool)
     {
         ArgumentNullException.ThrowIfNull(spool);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return Interlocked.CompareExchange(ref _spool, spool, null) is null;
+        lock (_disposeLock)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return Interlocked.CompareExchange(ref _spool, spool, null) is null;
+        }
     }
 
     /// <summary>
