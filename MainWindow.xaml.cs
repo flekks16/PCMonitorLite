@@ -606,7 +606,6 @@ public partial class MainWindow : Window
                     }
 
                     unavailableFanChannels=Math.Max(0,unavailableFanChannels-expiredFanKeys.Count);
-                    activeFanChannels=Math.Max(0,activeFanChannels-expiredFanKeys.Count);
                 }
             }
 
