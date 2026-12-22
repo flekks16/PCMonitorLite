@@ -1085,8 +1085,45 @@ public partial class MainWindow : Window
                 process.Dispose();
         }
     }
-    private void AutoStart_Changed(object s,RoutedEventArgs e) { if(_changing)return; try { using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true); if(key is null)return; if(AutoStartCheck.IsChecked==true) key.SetValue("PCMonitorLite",$"\"{Environment.ProcessPath}\""); else key.DeleteValue("PCMonitorLite",false); } catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;} }
-    private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
+    private void AutoStart_Changed(object s,RoutedEventArgs e)
+    {
+        if(_changing)return;
+        try
+        {
+            using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true);
+            if(key is null)return;
+            if(AutoStartCheck.IsChecked==true)
+            {
+                string? executablePath=Environment.ProcessPath;
+                if(string.IsNullOrWhiteSpace(executablePath))
+                    throw new InvalidOperationException("Не удалось определить путь к исполняемому файлу.");
+                key.SetValue("PCMonitorLite",$"\"{executablePath}\"");
+            }
+            else key.DeleteValue("PCMonitorLite",false);
+        }
+        catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;}
+    }
+
+    private bool IsAutoStartEnabled()
+    {
+        try
+        {
+            using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true);
+            string? configuredCommand=key?.GetValue("PCMonitorLite") as string;
+            if(string.IsNullOrWhiteSpace(configuredCommand))return false;
+
+            string? executablePath=Environment.ProcessPath;
+            if(string.IsNullOrWhiteSpace(executablePath))return false;
+
+            // Migrate an existing autorun entry after the executable was renamed or moved.
+            string configuredPath=configuredCommand.Trim().Trim('"');
+            if(!string.Equals(configuredPath,executablePath,StringComparison.OrdinalIgnoreCase))
+                key!.SetValue("PCMonitorLite",$"\"{executablePath}\"");
+
+            return true;
+        }
+        catch{return false;}
+    }
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
