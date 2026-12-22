@@ -762,11 +762,18 @@ public partial class MainWindow : Window
 
         _timer.Stop();
         _processTimer.Stop();
-        var h=new WindowInteropHelper(this).Handle;
-        if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);
-        _source?.RemoveHook(WndProc);
-        _computer.Close();
-        _overlay?.Close();
+        try
+        {
+            var h=new WindowInteropHelper(this).Handle;
+            if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);
+            _source?.RemoveHook(WndProc);
+            _computer.Close();
+            _overlay?.Close();
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Hardware or overlay shutdown failed: "+ex);
+        }
 
         try
         {
