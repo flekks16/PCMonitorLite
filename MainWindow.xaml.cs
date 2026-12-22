@@ -699,13 +699,17 @@ public partial class MainWindow : Window
                     new TelemetrySample(hardwareTelemetryTimestamp.Value,value,status)));
             }
 
-            // Sensors absent from a successful full enumeration are explicitly marked
-            // NotDetected. A failed polling cycle does not falsely mark devices detached.
+            // Only a complete metadata enumeration can prove that a previously known sensor
+            // is absent. If any sensor metadata getter failed, preserve missing metrics as
+            // UpdateFailed rather than recording a false physical-detachment event.
+            TelemetryValueStatus missingSensorStatus=hardwareSnapshot.EnumerationIncomplete
+                ?TelemetryValueStatus.UpdateFailed
+                :TelemetryValueStatus.NotDetected;
             foreach(var entry in _knownSensorMetrics)
             {
                 if(seenSensorIds.Contains(entry.Key))continue;
                 batch.Add(new TelemetryWrite(entry.Value,
-                    new TelemetrySample(hardwareTelemetryTimestamp.Value,null,TelemetryValueStatus.NotDetected)));
+                    new TelemetrySample(hardwareTelemetryTimestamp.Value,null,missingSensorStatus)));
             }
         }
 
