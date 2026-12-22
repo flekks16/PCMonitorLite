@@ -1,0 +1,256 @@
+using System.Diagnostics;
+using LibreHardwareMonitor.Hardware;
+
+namespace PCMonitorLite.Hardware;
+
+internal sealed record HardwareSensorSnapshot(
+    string MetricId,
+    HardwareType HardwareType,
+    string HardwareName,
+    string Name,
+    SensorType SensorType,
+    string Unit,
+    float? Value,
+    bool UpdateFailed);
+
+internal sealed record HardwareMonitorSnapshot(
+    DateTimeOffset ObservedAt,
+    IReadOnlyList<HardwareSensorSnapshot> Sensors,
+    int FailedHardwareCount,
+    string? Error);
+
+/// <summary>
+/// Owns LibreHardwareMonitor on one dedicated worker thread. No live hardware or sensor
+/// objects leave this service; the UI receives immutable value snapshots only.
+/// </summary>
+internal sealed class HardwareMonitorService
+{
+    private static readonly TimeSpan PollInterval=TimeSpan.FromSeconds(1);
+    private readonly object _snapshotSync=new();
+    private readonly Computer _computer=new()
+    {
+        IsCpuEnabled=true,
+        IsGpuEnabled=true,
+        IsMemoryEnabled=true,
+        IsStorageEnabled=true,
+        IsNetworkEnabled=true
+    };
+    private readonly HardwareUpdateRetryPolicy<IHardware> _retryPolicy=new();
+    private CancellationTokenSource? _shutdown;
+    private Task? _workerTask;
+    private HardwareMonitorSnapshot? _latestSnapshot;
+
+    public HardwareMonitorSnapshot? LatestSnapshot
+    {
+        get
+        {
+            lock(_snapshotSync)return _latestSnapshot;
+        }
+    }
+
+    public void Start()
+    {
+        if(_workerTask is not null)
+            throw new InvalidOperationException("Hardware monitor has already been started.");
+
+        _shutdown=new CancellationTokenSource();
+        CancellationToken token=_shutdown.Token;
+        _workerTask=Task.Factory.StartNew(
+            ()=>RunLoop(token),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    public async Task StopAsync(TimeSpan timeout)
+    {
+        _shutdown?.Cancel();
+        if(_workerTask is not null)
+            await _workerTask.WaitAsync(timeout);
+    }
+
+    private void RunLoop(CancellationToken cancellationToken)
+    {
+        try
+        {
+            _computer.Open();
+            while(!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    PollHardware();
+                }
+                catch(Exception ex)
+                {
+                    Debug.WriteLine("Hardware polling cycle failed: "+ex);
+                    Publish(new HardwareMonitorSnapshot(
+                        DateTimeOffset.UtcNow,
+                        Array.Empty<HardwareSensorSnapshot>(),
+                        0,
+                        "Ошибка аппаратного опроса: "+ex.Message));
+                }
+
+                // Wait after each completed poll. Slow hardware must never cause a catch-up
+                // loop or overlapping updates that could increase system load.
+                if(cancellationToken.WaitHandle.WaitOne(PollInterval))
+                    break;
+            }
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Hardware monitor initialization failed: "+ex);
+            Publish(new HardwareMonitorSnapshot(
+                DateTimeOffset.UtcNow,
+                Array.Empty<HardwareSensorSnapshot>(),
+                0,
+                "Не удалось инициализировать датчики: "+ex.Message));
+        }
+        finally
+        {
+            // Close is deliberately executed by the same worker that owns Open/Update.
+            // Never race Computer.Close() against a sensor update.
+            try
+            {
+                _computer.Close();
+            }
+            catch(Exception ex)
+            {
+                Debug.WriteLine("Hardware monitor close failed: "+ex);
+            }
+        }
+    }
+
+    private void PollHardware()
+    {
+        _retryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
+        var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
+        _computer.Accept(visitor);
+
+        var sensors=new List<HardwareSensorSnapshot>();
+        CollectSensors(_computer.Hardware,visitor.FailedHardware,false,sensors);
+        Publish(new HardwareMonitorSnapshot(
+            DateTimeOffset.UtcNow,
+            Array.AsReadOnly(sensors.ToArray()),
+            visitor.FailedHardware.Count,
+            null));
+    }
+
+    private void Publish(HardwareMonitorSnapshot snapshot)
+    {
+        lock(_snapshotSync)_latestSnapshot=snapshot;
+    }
+
+    private static IEnumerable<IHardware> EnumerateHardware(IEnumerable<IHardware> hardware)
+    {
+        foreach(var device in hardware)
+        {
+            yield return device;
+            foreach(var child in EnumerateHardware(device.SubHardware))
+                yield return child;
+        }
+    }
+
+    private static void CollectSensors(
+        IEnumerable<IHardware> hardware,
+        IReadOnlySet<IHardware> failedHardware,
+        bool parentFailed,
+        ICollection<HardwareSensorSnapshot> destination)
+    {
+        foreach(var device in hardware)
+        {
+            bool failed=parentFailed||failedHardware.Contains(device);
+            foreach(var sensor in device.Sensors)
+            {
+                try
+                {
+                    float? value=failed?null:sensor.Value;
+                    destination.Add(new HardwareSensorSnapshot(
+                        sensor.Identifier.ToString(),
+                        device.HardwareType,
+                        device.Name,
+                        sensor.Name,
+                        sensor.SensorType,
+                        GetUnit(sensor.SensorType),
+                        value,
+                        failed));
+                }
+                catch(Exception ex)
+                {
+                    Debug.WriteLine($"Hardware sensor snapshot failed for {device.HardwareType} '{device.Name}': {ex}");
+                }
+            }
+
+            CollectSensors(device.SubHardware,failedHardware,failed,destination);
+        }
+    }
+
+    private static string GetUnit(SensorType sensorType)
+    {
+        return sensorType switch
+        {
+            SensorType.Temperature=>"°C",
+            SensorType.Load or SensorType.Control or SensorType.Level or SensorType.Humidity=>"%",
+            SensorType.Clock=>"MHz",
+            SensorType.Frequency=>"Hz",
+            SensorType.Power=>"W",
+            SensorType.Fan=>"RPM",
+            SensorType.Voltage=>"V",
+            SensorType.Current=>"A",
+            SensorType.Flow=>"L/h",
+            SensorType.Factor=>"1",
+            SensorType.Data=>"GB",
+            SensorType.SmallData=>"MB",
+            SensorType.Throughput=>"B/s",
+            SensorType.TimeSpan=>"s",
+            SensorType.Energy=>"mWh",
+            SensorType.Noise=>"dBA",
+            SensorType.Conductivity=>"µS/cm",
+            _=>string.Empty
+        };
+    }
+}
+
+internal sealed class UpdateVisitor:IVisitor
+{
+    private readonly HardwareUpdateRetryPolicy<IHardware> _retryPolicy;
+    private readonly DateTimeOffset _nowUtc;
+
+    public UpdateVisitor(HardwareUpdateRetryPolicy<IHardware> retryPolicy,DateTimeOffset nowUtc)
+    {
+        _retryPolicy=retryPolicy??throw new ArgumentNullException(nameof(retryPolicy));
+        _nowUtc=nowUtc;
+    }
+
+    public HashSet<IHardware> FailedHardware { get; }=new(ReferenceEqualityComparer.Instance);
+    public void VisitComputer(IComputer computer)=>computer.Traverse(this);
+
+    public void VisitHardware(IHardware hardware)
+    {
+        if(!_retryPolicy.ShouldAttempt(hardware,_nowUtc))
+        {
+            FailedHardware.Add(hardware);
+            return;
+        }
+
+        try
+        {
+            hardware.Update();
+            _retryPolicy.RecordSuccess(hardware);
+        }
+        catch(Exception ex)
+        {
+            TimeSpan retryDelay=_retryPolicy.RecordFailure(hardware,_nowUtc);
+            FailedHardware.Add(hardware);
+            Debug.WriteLine(
+                $"Hardware update failed for {hardware.HardwareType} '{hardware.Name}'. " +
+                $"Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
+            return;
+        }
+
+        foreach(var subHardware in hardware.SubHardware)
+            subHardware.Accept(this);
+    }
+
+    public void VisitSensor(ISensor sensor){}
+    public void VisitParameter(IParameter parameter){}
+}
