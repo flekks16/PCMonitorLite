@@ -184,16 +184,34 @@
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="RAM" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
-                            <TextBlock x:Name="RamUsed" Text="—" FontSize="25" FontWeight="SemiBold" Margin="0,8,0,2"/>
+                            <TextBlock Text="RAM / ОПЕРАТИВНАЯ ПАМЯТЬ" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                            <TextBlock x:Name="RamUsed" Text="—" FontSize="23" FontWeight="SemiBold" Margin="0,8,0,2"/>
                             <TextBlock x:Name="RamPercent" Text="Использование —" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                            <ProgressBar x:Name="RamUsageBar" Minimum="0" Maximum="100" Height="5" Margin="0,9,0,0" Background="#393543" Foreground="{StaticResource AccentBrush}"/>
+                            <Expander Header="Подробнее о памяти" Margin="0,7,0,0" FontSize="11" Foreground="{StaticResource MutedBrush}">
+                                <TextBlock x:Name="RamExtra" Text="Дополнительные показатели недоступны" Foreground="#C5C0D0" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                            </Expander>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="SSD / STORAGE" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
-                            <TextBlock x:Name="DiskTemp" Text="—" FontSize="25" FontWeight="SemiBold" Margin="0,8,0,2"/>
-                            <TextBlock x:Name="DiskInfo" Text="Температура / заполнение" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap"/>
+                            <TextBlock Text="SSD / НАКОПИТЕЛЬ" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                            <TextBlock x:Name="DiskTemp" Text="—" FontSize="23" FontWeight="SemiBold" Margin="0,8,0,2"/>
+                            <TextBlock x:Name="DiskInfo" Text="Заполнение тома —" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap"/>
+                            <ProgressBar x:Name="DiskUsageBar" Minimum="0" Maximum="100" Height="5" Margin="0,9,0,0" Background="#393543" Foreground="{StaticResource AccentSoftBrush}"/>
+                            <TextBlock x:Name="DiskWear" Text="Износ: Н/Д" Foreground="{StaticResource MutedBrush}" FontSize="10" Margin="0,5,0,0"/>
+                            <Expander Header="Подробнее о накопителе" Margin="0,5,0,0" FontSize="11" Foreground="{StaticResource MutedBrush}">
+                                <TextBlock x:Name="DiskExtra" Text="Дополнительные показатели недоступны" Foreground="#C5C0D0" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="VIRTUAL MEMORY / ВИРТУАЛЬНАЯ ПАМЯТЬ" Foreground="{StaticResource MutedBrush}" FontSize="10"/>
+                            <TextBlock x:Name="VirtualMemoryUsed" Text="—" FontSize="22" FontWeight="SemiBold" Margin="0,8,0,2"/>
+                            <TextBlock x:Name="VirtualMemoryPercent" Text="Commit —" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                            <ProgressBar x:Name="VirtualMemoryBar" Minimum="0" Maximum="100" Height="5" Margin="0,9,0,0" Background="#393543" Foreground="{StaticResource AccentSoftBrush}"/>
+                            <TextBlock Text="Выделенная системная память; не равна только файлу подкачки." Foreground="{StaticResource MutedBrush}" FontSize="9" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}">
