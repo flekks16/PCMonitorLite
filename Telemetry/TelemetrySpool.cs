@@ -67,9 +67,6 @@ public sealed class TelemetrySpool
                 continue;
             }
 
-            long length = new FileInfo(file).Length;
-            _pending[sequence] = new SpoolEntry(sequence, file, length);
-            _pendingBytes += length;
             if (sequence == long.MaxValue)
             {
                 // A maximum sequence cannot be advanced safely. Quarantine this isolated
@@ -78,6 +75,9 @@ public sealed class TelemetrySpool
                 continue;
             }
 
+            long length = new FileInfo(file).Length;
+            _pending[sequence] = new SpoolEntry(sequence, file, length);
+            _pendingBytes += length;
             _nextSequence = Math.Max(_nextSequence, sequence + 1);
         }
     }
