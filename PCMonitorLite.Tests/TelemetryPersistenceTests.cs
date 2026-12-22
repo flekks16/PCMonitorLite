@@ -400,6 +400,36 @@ public sealed class SqliteTelemetryStoreTests
     }
 
     [Fact]
+    public async Task DeleteSamplesBefore_RemovesLatestStateForFullyExpiredMetric()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "hardware/retired/sensor", "hardware/retired/sensor", "Storage", "Retired sensor", "°C");
+        DateTimeOffset oldTime = DateTimeOffset.UtcNow.AddHours(-25);
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(oldTime, null, TelemetryValueStatus.NotDetected))
+        });
+
+        int deleted = await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+        DateTimeOffset nextTime = oldTime.AddMilliseconds(1);
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(nextTime, null, TelemetryValueStatus.NotDetected))
+        });
+
+        var remaining = await store.ReadSamplesAsync(metric.MetricId, oldTime, nextTime.AddMilliseconds(1));
+
+        Assert.Equal(1, deleted);
+        var retained = Assert.Single(remaining);
+        Assert.Equal(nextTime.ToUnixTimeMilliseconds(), retained.TimestampUtc.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
     public async Task DeleteSamplesBefore_PreservesSampleExactlyAtCutoff()
     {
         string directory = CreateTempDirectory();
