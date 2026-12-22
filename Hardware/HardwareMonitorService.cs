@@ -93,16 +93,20 @@ internal sealed class HardwareMonitorService
 
                 // Initialize motherboard/Super I/O sensors only after core hardware groups are
                 // already running. A board-controller failure must never take CPU/GPU telemetry down.
-                try
+                // Skip this optional work if shutdown was requested while core groups were opening.
+                if(!cancellationToken.IsCancellationRequested)
                 {
-                    _computer.IsMotherboardEnabled=true;
-                }
-                catch(Exception motherboardInitializationError)
-                {
-                    Debug.WriteLine(
-                        "Motherboard sensor initialization failed; continuing without motherboard sensors. "
-                        +motherboardInitializationError);
-                    _computer.IsMotherboardEnabled=false;
+                    try
+                    {
+                        _computer.IsMotherboardEnabled=true;
+                    }
+                    catch(Exception motherboardInitializationError)
+                    {
+                        Debug.WriteLine(
+                            "Motherboard sensor initialization failed; continuing without motherboard sensors. "
+                            +motherboardInitializationError);
+                        _computer.IsMotherboardEnabled=false;
+                    }
                 }
 
                 consecutiveInitializationFailures=0;
