@@ -140,6 +140,22 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public void Spool_RejectsInvalidTelemetryBeforeWritingItToDisk()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var invalidWrite = new TelemetryWrite(
+            new TelemetryMetricDefinition("metric", "metric", "Test", "Metric", "unit"),
+            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.NotDetected));
+
+        Assert.False(spool.TryEnqueue(new[] { invalidWrite }, out var error));
+        Assert.Contains("invalid metric or sample", error ?? string.Empty);
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Empty(Directory.GetFiles(directory, "*.pending"));
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    [Fact]
     public void Spool_EnforcesBatchLimitWithoutReplacingExistingData()
     {
         string directory = CreateTempDirectory();
