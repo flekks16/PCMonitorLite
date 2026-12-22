@@ -1,0 +1,136 @@
+using PCMonitorLite.Telemetry;
+using Xunit;
+
+namespace PCMonitorLite.Tests;
+
+public sealed class TelemetrySpoolTests
+{
+    [Fact]
+    public async Task Spool_ReopensAndReplaysPendingBatchesInSequenceOrder()
+    {
+        string directory = CreateTempDirectory();
+        var first = CreateBatch("first");
+        var second = CreateBatch("second");
+
+        var initial = new TelemetrySpool(directory);
+        Assert.True(initial.TryEnqueue(first, out var firstError), firstError);
+        Assert.True(initial.TryEnqueue(second, out var secondError), secondError);
+        Assert.Equal(2, initial.PendingBatchCount);
+
+        var reopened = new TelemetrySpool(directory);
+        Assert.Equal(2, reopened.PendingBatchCount);
+
+        var firstPending = await reopened.ReadNextAsync();
+        Assert.NotNull(firstPending);
+        Assert.Equal("first", firstPending!.Writes[0].Metric.MetricId);
+        Assert.Equal(first[0].EventId, firstPending.Writes[0].EventId);
+
+        reopened.Remove(firstPending);
+        var secondPending = await reopened.ReadNextAsync();
+        Assert.NotNull(secondPending);
+        Assert.Equal("second", secondPending!.Writes[0].Metric.MetricId);
+        reopened.Remove(secondPending);
+
+        Assert.Equal(0, reopened.PendingBatchCount);
+        Assert.Equal(0, reopened.PendingBytes);
+    }
+
+    [Fact]
+    public void Spool_EnforcesBatchLimitWithoutReplacingExistingData()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory, maxPendingBytes: 1024 * 1024, maxPendingBatches: 1);
+
+        Assert.True(spool.TryEnqueue(CreateBatch("kept"), out var firstError), firstError);
+        Assert.False(spool.TryEnqueue(CreateBatch("rejected"), out var secondError));
+        Assert.NotNull(secondError);
+        Assert.Equal(1, spool.PendingBatchCount);
+    }
+
+    [Fact]
+    public async Task Writer_ReplaysSpoolBeforeWritingNewBatchesAfterRecovery()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var store = new SwitchableTelemetryStore { FailWrites = true };
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("first")));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 1);
+
+        store.FailWrites = false;
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("second")));
+        await WaitUntilAsync(() => store.SavedMetricIds.Count == 2);
+        await writer.DisposeAsync();
+
+        Assert.Equal(new[] { "first", "second" }, store.SavedMetricIds);
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Equal(0, writer.FailedSampleCount);
+        await store.DisposeAsync();
+    }
+
+    private static IReadOnlyCollection<TelemetryWrite> CreateBatch(string id)
+    {
+        return new[]
+        {
+            new TelemetryWrite(
+                new TelemetryMetricDefinition(id, id, "Test", id, "unit"),
+                new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available),
+                Guid.NewGuid())
+        };
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!condition())
+            await Task.Delay(10, timeout.Token);
+    }
+
+    private static string CreateTempDirectory()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "PCMonitorLite.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private sealed class SwitchableTelemetryStore : ITelemetryStore
+    {
+        private readonly List<string> _savedMetricIds = new();
+        private readonly object _sync = new();
+
+        public bool FailWrites { get; set; }
+        public IReadOnlyList<string> SavedMetricIds
+        {
+            get { lock (_sync) return _savedMetricIds.ToArray(); }
+        }
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task SaveBatchAsync(IReadOnlyCollection<TelemetryWrite> batch, CancellationToken cancellationToken = default)
+        {
+            if (FailWrites)
+                throw new IOException("Simulated temporary database outage.");
+
+            lock (_sync)
+                _savedMetricIds.AddRange(batch.Select(item => item.Metric.MetricId));
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetryMetricDefinition>>(Array.Empty<TelemetryMetricDefinition>());
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+
+        public Task<int> DeleteSamplesBeforeAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
