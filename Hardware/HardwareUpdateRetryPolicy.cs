@@ -11,35 +11,42 @@ namespace PCMonitorLite.Hardware;
 public sealed class HardwareUpdateRetryPolicy<TKey> where TKey : class
 {
     private static readonly TimeSpan MaximumDelay = TimeSpan.FromSeconds(30);
+    private readonly object _sync = new();
     private readonly Dictionary<TKey, RetryState> _states = new(ReferenceEqualityComparer.Instance);
 
     public bool ShouldAttempt(TKey hardware, DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(hardware);
-        return !_states.TryGetValue(hardware, out var state) || nowUtc >= state.NextAttemptUtc;
+        lock (_sync)
+            return !_states.TryGetValue(hardware, out var state) || nowUtc >= state.NextAttemptUtc;
     }
 
     public TimeSpan RecordFailure(TKey hardware, DateTimeOffset nowUtc)
     {
         ArgumentNullException.ThrowIfNull(hardware);
-        int failures = _states.TryGetValue(hardware, out var previous)
-            ? previous.ConsecutiveFailures + 1
-            : 1;
-        TimeSpan delay = CalculateDelay(failures);
-        _states[hardware] = new RetryState(failures, nowUtc + delay);
-        return delay;
+        lock (_sync)
+        {
+            int failures = _states.TryGetValue(hardware, out var previous)
+                ? previous.ConsecutiveFailures + 1
+                : 1;
+            TimeSpan delay = CalculateDelay(failures);
+            _states[hardware] = new RetryState(failures, nowUtc + delay);
+            return delay;
+        }
     }
 
     public void RecordSuccess(TKey hardware)
     {
         ArgumentNullException.ThrowIfNull(hardware);
-        _states.Remove(hardware);
+        lock (_sync)
+            _states.Remove(hardware);
     }
 
     public int GetConsecutiveFailures(TKey hardware)
     {
         ArgumentNullException.ThrowIfNull(hardware);
-        return _states.TryGetValue(hardware, out var state) ? state.ConsecutiveFailures : 0;
+        lock (_sync)
+            return _states.TryGetValue(hardware, out var state) ? state.ConsecutiveFailures : 0;
     }
 
     public static TimeSpan CalculateDelay(int consecutiveFailures)
