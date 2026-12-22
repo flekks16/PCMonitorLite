@@ -145,18 +145,26 @@ public partial class MainWindow : Window
 
     private void RefreshNetworkAdapterList()
     {
-        var adapters=NetworkInterface.GetAllNetworkInterfaces();
-        var options=new List<NetworkAdapterOption>{new("AUTO","Автоматически (основное подключение)")};
-        options.AddRange(adapters.Select(n=>new NetworkAdapterOption(n.Id,$"{n.Name} · {n.NetworkInterfaceType} · {(n.OperationalStatus==OperationalStatus.Up?"подключён":"не подключён")}")));
-        if(!string.IsNullOrWhiteSpace(_selectedAdapterId)&&!adapters.Any(n=>n.Id==_selectedAdapterId))
-            options.Add(new NetworkAdapterOption(_selectedAdapterId,"Сохранённый адаптер недоступен"));
-        NetworkAdapterCombo.ItemsSource=options;
-        NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
-        var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
-        _networkAdapterInitialized=false;
-        NetworkAdapterCombo.SelectedItem=selected;
-        _networkAdapterInitialized=true;
-        _lastAdapterRefresh=DateTime.UtcNow;
+        try
+        {
+            var adapters=NetworkInterface.GetAllNetworkInterfaces();
+            var options=new List<NetworkAdapterOption>{new("AUTO","Автоматически (основное подключение)")};
+            options.AddRange(adapters.Select(n=>new NetworkAdapterOption(n.Id,$"{n.Name} · {n.NetworkInterfaceType} · {(n.OperationalStatus==OperationalStatus.Up?"подключён":"не подключён")}")));
+            if(!string.IsNullOrWhiteSpace(_selectedAdapterId)&&!adapters.Any(n=>n.Id==_selectedAdapterId))
+                options.Add(new NetworkAdapterOption(_selectedAdapterId,"Сохранённый адаптер недоступен"));
+            NetworkAdapterCombo.ItemsSource=options;
+            NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
+            var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
+            _networkAdapterInitialized=false;
+            NetworkAdapterCombo.SelectedItem=selected;
+            _networkAdapterInitialized=true;
+            _lastAdapterRefresh=DateTime.UtcNow;
+        }
+        catch
+        {
+            NetworkAdapterCombo.ItemsSource=new[]{new NetworkAdapterOption("AUTO","Список адаптеров недоступен")};
+            _lastAdapterRefresh=DateTime.UtcNow;
+        }
     }
 
     private void NetworkAdapter_Changed(object sender,System.Windows.Controls.SelectionChangedEventArgs e)
@@ -253,7 +261,26 @@ public partial class MainWindow : Window
 
     private void DrawNetworkHistory()
     {
-        DrawMiniMetric(NetworkMiniHistory,_networkHistory.Select(p=>p.Down).ToArray(),Brushes.MediumPurple);
+        NetworkMiniHistory.Children.Clear();
+        var samples=_networkHistory.ToArray();
+        if(samples.Length<2||NetworkMiniHistory.ActualWidth<2||NetworkMiniHistory.ActualHeight<2)return;
+        double max=samples.SelectMany(p=>new[]{p.Down,p.Up}).Where(v=>v.HasValue&&double.IsFinite(v.Value)).Select(v=>v!.Value).DefaultIfEmpty(0).Max();
+        if(max<=0)return;
+        DrawNetworkSeries(samples.Select(p=>p.Down).ToArray(),Brushes.MediumPurple,max);
+        DrawNetworkSeries(samples.Select(p=>p.Up).ToArray(),Brushes.Plum,max);
+    }
+
+    private void DrawNetworkSeries(double?[] values,Brush brush,double max)
+    {
+        Polyline? segment=null;
+        for(int i=0;i<values.Length;i++)
+        {
+            if(!values[i].HasValue||!double.IsFinite(values[i]!.Value)){segment=null;continue;}
+            if(segment is null){segment=new Polyline{Stroke=brush,StrokeThickness=1.4,Opacity=.9};NetworkMiniHistory.Children.Add(segment);}
+            double px=i/(double)Math.Max(1,values.Length-1)*NetworkMiniHistory.ActualWidth;
+            double py=NetworkMiniHistory.ActualHeight-Math.Clamp(values[i]!.Value/max,0,1)*NetworkMiniHistory.ActualHeight;
+            segment.Points.Add(new Point(px,py));
+        }
     }
 
     private void DrawFanHistory()
