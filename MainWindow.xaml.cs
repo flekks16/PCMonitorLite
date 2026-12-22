@@ -132,6 +132,9 @@ public partial class MainWindow : Window
                 if(!_fanChannels.TryGetValue(key,out var view))
                 {
                     view=new FanChannelView();
+                    if(FanChannelsPanel.Children.Contains(FanEmptyState))
+                        FanChannelsPanel.Children.Remove(FanEmptyState);
+                    FanChannelsPanel.Children.Add(view.Container);
                     _fanChannels[key]=view;
                 }
                 view.Name=currentFans[key].Name;
@@ -150,17 +153,30 @@ public partial class MainWindow : Window
                 bool unavailable=entry.Value.LastSeenUtc.HasValue&&(fanObservedAt-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
                 if(unavailable) unavailableFanChannels++;
                 else activeFanChannels++;
-            }
-            FanChannelsPanel.Children.Clear();
-            UnavailableFanChannelsPanel.Children.Clear();
-            foreach(var entry in _fanChannels)
-            {
-                bool unavailable=entry.Value.LastSeenUtc.HasValue&&(fanObservedAt-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
-                if(unavailable) UnavailableFanChannelsPanel.Children.Add(entry.Value.Container);
-                else FanChannelsPanel.Children.Add(entry.Value.Container);
+                if(unavailable!=entry.Value.IsUnavailable)
+                {
+                    if(unavailable)
+                    {
+                        FanChannelsPanel.Children.Remove(entry.Value.Container);
+                        UnavailableFanChannelsPanel.Children.Add(entry.Value.Container);
+                    }
+                    else
+                    {
+                        UnavailableFanChannelsPanel.Children.Remove(entry.Value.Container);
+                        if(FanChannelsPanel.Children.Contains(FanEmptyState))
+                            FanChannelsPanel.Children.Remove(FanEmptyState);
+                        FanChannelsPanel.Children.Add(entry.Value.Container);
+                    }
+                    entry.Value.IsUnavailable=unavailable;
+                }
             }
             if(activeFanChannels==0)
-                FanChannelsPanel.Children.Add(new TextBlock{Text="Нет активных каналов оборотов",Foreground=(Brush)FindResource("MutedBrush"),TextWrapping=TextWrapping.Wrap});
+            {
+                if(!FanChannelsPanel.Children.Contains(FanEmptyState))
+                    FanChannelsPanel.Children.Add(FanEmptyState);
+            }
+            else if(FanChannelsPanel.Children.Contains(FanEmptyState))
+                FanChannelsPanel.Children.Remove(FanEmptyState);
             UnavailableFansExpander.Header=$"Недоступные каналы ({unavailableFanChannels})";
             UnavailableFansExpander.Visibility=unavailableFanChannels>0?Visibility.Visible:Visibility.Collapsed;
             if(_fanChannels.Count==0)
@@ -384,6 +400,7 @@ public partial class MainWindow : Window
         public Queue<double?> History { get; }=new();
         public string Name { get; set; }="";
         public DateTime? LastSeenUtc { get; set; }
+        public bool IsUnavailable { get; set; }
         public FanChannelView()
         {
             Container.Children.Add(Label);
