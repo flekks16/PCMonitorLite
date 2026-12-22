@@ -210,9 +210,9 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 eventId.Value = item.EventId == Guid.Empty
                     ? Guid.NewGuid().ToString("N")
                     : item.EventId.ToString("N");
-                await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-                pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
+                int insertedSamples = await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                if (insertedSamples > 0)
+                    pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
             }
 
             transaction.Commit();
