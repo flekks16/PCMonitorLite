@@ -100,6 +100,8 @@ public partial class MainWindow : Window
             await _historyRefreshTask;
             if(_shutdownStarted)return;
             _historyRefreshTimer.Start();
+            if(_telemetrySpool is null)
+                _telemetryRetryTimer.Start();
         }
         else
         {
@@ -222,23 +224,46 @@ public partial class MainWindow : Window
 
     private async Task RetryTelemetryInitializationAsync()
     {
-        if(_shutdownStarted||_telemetryRecoveryRunning||_telemetryStoreReady)return;
+        if(_shutdownStarted||_telemetryRecoveryRunning||(_telemetryStoreReady&&_telemetrySpool is not null))return;
         _telemetryRecoveryRunning=true;
         _telemetryRetryTimer.Stop();
         try
         {
-            StatusText.Text="Повторное подключение к локальной истории телеметрии...";
-            if(_telemetryStore is { } existingStore)
+            if(_telemetrySpool is null&&_telemetryWriter is { } writer)
             {
-                await existingStore.InitializeAsync(_shutdownCancellation.Token);
-                await RestoreTelemetryMetricDefinitionsAsync(existingStore, _shutdownCancellation.Token);
-                _telemetryStoreReady=true;
-                _telemetryInitializationError=null;
+                try
+                {
+                    string applicationDirectory=Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "flekks");
+                    var recoveredSpool=new TelemetrySpool(Path.Combine(applicationDirectory,"Spool"));
+                    if(writer.TryAttachSpool(recoveredSpool))
+                    {
+                        _telemetrySpool=recoveredSpool;
+                        Debug.WriteLine("Telemetry disk spool became available and was attached to the running writer.");
+                    }
+                }
+                catch(Exception spoolError)
+                {
+                    Debug.WriteLine("Telemetry disk spool recovery attempt failed: "+spoolError);
+                }
             }
-            else
+
+            if(!_telemetryStoreReady)
             {
-                _telemetryInitializationTask=InitializeTelemetryAsync(_telemetryInitializationCancellation.Token);
-                await _telemetryInitializationTask;
+                StatusText.Text="Повторное подключение к локальной истории телеметрии...";
+                if(_telemetryStore is { } existingStore)
+                {
+                    await existingStore.InitializeAsync(_shutdownCancellation.Token);
+                    await RestoreTelemetryMetricDefinitionsAsync(existingStore, _shutdownCancellation.Token);
+                    _telemetryStoreReady=true;
+                    _telemetryInitializationError=null;
+                }
+                else
+                {
+                    _telemetryInitializationTask=InitializeTelemetryAsync(_telemetryInitializationCancellation.Token);
+                    await _telemetryInitializationTask;
+                }
             }
 
             if(_shutdownStarted||!_telemetryStoreReady||_telemetryStore is null)return;
@@ -248,17 +273,22 @@ public partial class MainWindow : Window
             await _historyRefreshTask;
             if(_shutdownStarted)return;
             _historyRefreshTimer.Start();
-            StatusText.Text="SQLite восстановлена · резервная телеметрия будет перенесена в основную историю.";
+            StatusText.Text=_telemetrySpool is null
+                ?"SQLite восстановлена · резервный буфер пока недоступен."
+                :"SQLite восстановлена · резервная телеметрия будет перенесена в основную историю.";
         }
         catch(Exception ex)
         {
             Debug.WriteLine("Telemetry recovery attempt failed: "+ex);
-            StatusText.Text="SQLite пока недоступна. Данные продолжают накапливаться в резервном буфере.";
+            StatusText.Text=_telemetrySpool is null
+                ?"SQLite пока недоступна · резервный буфер также недоступен."
+                :"SQLite пока недоступна. Данные продолжают накапливаться в резервном буфере.";
         }
         finally
         {
             _telemetryRecoveryRunning=false;
-            if(!_shutdownStarted&&!_telemetryStoreReady)_telemetryRetryTimer.Start();
+            if(!_shutdownStarted&&(!_telemetryStoreReady||_telemetrySpool is null))
+                _telemetryRetryTimer.Start();
         }
     }
 
