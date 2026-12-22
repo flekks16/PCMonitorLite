@@ -23,7 +23,7 @@ public sealed class TelemetrySpoolTests
         var firstPending = await reopened.ReadNextAsync();
         Assert.NotNull(firstPending);
         Assert.Equal("first", firstPending!.Writes[0].Metric.MetricId);
-        Assert.Equal(first[0].EventId, firstPending.Writes[0].EventId);
+        Assert.Equal(first.Single().EventId, firstPending.Writes[0].EventId);
 
         reopened.Remove(firstPending);
         var secondPending = await reopened.ReadNextAsync();
