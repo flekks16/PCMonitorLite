@@ -308,6 +308,12 @@ public sealed class TelemetryWriter : IAsyncDisposable
                 Volatile.Write(ref _lastError,
                     $"Corrupt telemetry batch {ex.Sequence} was quarantined; continuing spool replay.");
             }
+            catch (TelemetrySpoolQuarantineException ex)
+            {
+                replayed++;
+                Volatile.Write(ref _lastError,
+                    $"Corrupt telemetry batch {ex.Sequence} could not be quarantined because the quarantine folder is unavailable. The original file was retained; continuing with later batches.");
+            }
             catch (Exception ex)
             {
                 if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
