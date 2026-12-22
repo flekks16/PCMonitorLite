@@ -488,6 +488,13 @@ public partial class MainWindow : Window
                 _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu);
                 _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd,HardwareType.GpuIntel);
             }
+            else if(hardwareSnapshot is null)
+            {
+                // Do not keep presenting optional sensor details from a previous healthy
+                // snapshot while the hardware monitor has no current snapshot.
+                _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
+                _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
+            }
             CpuExtraSensors.Text=_cachedCpuExtraSensors;
             GpuExtraSensors.Text=_cachedGpuExtraSensors;
             CpuLoadBar.Visibility=cpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
