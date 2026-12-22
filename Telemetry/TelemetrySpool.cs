@@ -161,8 +161,7 @@ public sealed class TelemetrySpool
         try
         {
             writes = JsonSerializer.Deserialize<TelemetryWrite[]>(payload);
-            if (writes is null || writes.Length == 0
-                || writes.Any(write => write is null || write.Metric is null || write.Sample is null))
+            if (writes is null || writes.Length == 0 || writes.Any(write => !IsValidWrite(write)))
             {
                 throw new InvalidDataException(
                     $"Telemetry spool batch {entry.Sequence} is empty or contains incomplete records.");
@@ -200,6 +199,29 @@ public sealed class TelemetrySpool
             _pending.Remove(batch.Sequence);
             _pendingBytes = Math.Max(0, _pendingBytes - entry.Length);
         }
+    }
+
+    private static bool IsValidWrite(TelemetryWrite? write)
+    {
+        if (write?.Metric is null || write.Sample is null)
+            return false;
+
+        var metric = write.Metric;
+        var sample = write.Sample;
+        if (string.IsNullOrWhiteSpace(metric.MetricId)
+            || string.IsNullOrWhiteSpace(metric.MetricKey)
+            || string.IsNullOrWhiteSpace(metric.Component)
+            || string.IsNullOrWhiteSpace(metric.DisplayName)
+            || metric.Unit is null
+            || !Enum.IsDefined(sample.Status)
+            || (sample.Value.HasValue && !double.IsFinite(sample.Value.Value)))
+        {
+            return false;
+        }
+
+        return sample.Value.HasValue
+            ? sample.Status == TelemetryValueStatus.Available
+            : sample.Status != TelemetryValueStatus.Available;
     }
 
     private void QuarantineEntry(SpoolEntry entry)
