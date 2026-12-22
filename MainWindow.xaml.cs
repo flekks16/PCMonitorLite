@@ -656,10 +656,10 @@ public partial class MainWindow : Window
 
     private void ApplyNetworkAdapterList(IReadOnlyList<NetworkAdapterOption> options)
     {
+        _networkAdapterInitialized=false;
         NetworkAdapterCombo.ItemsSource=options;
         NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
         var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
-        _networkAdapterInitialized=false;
         NetworkAdapterCombo.SelectedItem=selected;
         _networkAdapterInitialized=true;
         _lastAdapterRefresh=DateTime.UtcNow;
