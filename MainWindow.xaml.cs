@@ -74,6 +74,11 @@ public partial class MainWindow : Window
             var mem=new MEMORYSTATUSEX(); GlobalMemoryStatusEx(mem); double total=mem.ullTotalPhys/1073741824d, free=mem.ullAvailPhys/1073741824d, used=total-free;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
+            UpdateTemperatureRing(CpuTempRing,cpuT); UpdateTemperatureRing(GpuTempRing,gpuT);
+            CpuLoadBar.Visibility=cpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
+            GpuLoadBar.Visibility=gpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
+            if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
+            if(gpuL.HasValue) GpuLoadBar.Value=Math.Clamp(gpuL.Value,0,100);
             VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
             RamUsed.Text=$"{used:0.0} / {total:0.0} GB"; RamPercent.Text=$"Использование {used/Math.Max(total,1)*100:0}%";
             DiskTemp.Text=FmtTemp(diskT); var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed); DiskInfo.Text=drive is null?"Заполнение диска Н/Д":$"{drive.Name} · свободно {drive.AvailableFreeSpace/1073741824d:0} GB из {drive.TotalSize/1073741824d:0} GB";
@@ -90,6 +95,28 @@ public partial class MainWindow : Window
     }
     private async void UpdateNetwork() { try { long rx=0,tx=0; foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) { if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue; var st=n.GetIPv4Statistics(); rx+=st.BytesReceived; tx+=st.BytesSent; } var now=DateTime.UtcNow; double sec=Math.Max((now-_lastNet).TotalSeconds,.1); if(_netPrimed) { NetDown.Text=$"↓ {Math.Max(0,rx-_lastRecv)/sec/1024:0} KB/s"; NetUp.Text=$"↑ {Math.Max(0,tx-_lastSent)/sec/1024:0} KB/s"; } _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true; if(!_pingPending && (now-_lastPing).TotalSeconds>=5) { _pingPending=true; _lastPing=now; try { using var ping=new Ping(); var reply=await ping.SendPingAsync("1.1.1.1",500); PingText.Text=reply.Status==IPStatus.Success?$"Ping {reply.RoundtripTime} ms":"Ping недоступен"; } catch { PingText.Text="Ping недоступен"; } finally { _pingPending=false; } } } catch { PingText.Text="Ping недоступен"; } }
     private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
+    private static void UpdateTemperatureRing(System.Windows.Shapes.Path ring,float? temperature)
+    {
+        if(!temperature.HasValue || float.IsNaN(temperature.Value) || float.IsInfinity(temperature.Value))
+        {
+            ring.Data=null;
+            ring.Visibility=Visibility.Collapsed;
+            return;
+        }
+        ring.Visibility=Visibility.Visible;
+        // The ring is a visual 0–100 °C scale only; warning thresholds are configured separately.
+        double fraction=Math.Clamp(temperature.Value/100d,0d,0.999d);
+        double angle=-90d+360d*fraction;
+        const double center=44d, radius=36d;
+        double radians=angle*Math.PI/180d;
+        var end=new Point(center+radius*Math.Cos(radians),center+radius*Math.Sin(radians));
+        var geometry=new PathGeometry();
+        var figure=new PathFigure { StartPoint=new Point(center,center-radius), IsClosed=false };
+        figure.Segments.Add(new ArcSegment(end,new Size(radius,radius),0,false,SweepDirection.Clockwise,true));
+        geometry.Figures.Add(figure);
+        ring.Data=geometry;
+    }
+
     private void DrawHistory() { HistoryCanvas.Children.Clear(); var data=_history.ToArray(); if(data.Length<2||HistoryCanvas.ActualWidth<10)return; double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight; AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue); AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen); HistoryCaption.Text=$"CPU / GPU · {data.Length}s"; }
     private void AddLine(double[] vals,double w,double h,Brush brush) { var pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9}; int start=Math.Max(0,vals.Length-900); for(int i=start;i<vals.Length;i++){double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;double y=h-Math.Clamp(vals[i],0,100)/100*h;pts.Points.Add(new Point(x,y));} HistoryCanvas.Children.Add(pts); }
     private bool IsGameRunning() { string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"}; try{return Process.GetProcesses().Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}catch{return false;} }
