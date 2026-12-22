@@ -150,7 +150,11 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                     Component = excluded.Component,
                     DisplayName = excluded.DisplayName,
                     Unit = excluded.Unit,
-                    UpdatedUtcMs = excluded.UpdatedUtcMs;
+                    UpdatedUtcMs = excluded.UpdatedUtcMs
+                WHERE MetricDefinitions.MetricKey IS NOT excluded.MetricKey
+                    OR MetricDefinitions.Component IS NOT excluded.Component
+                    OR MetricDefinitions.DisplayName IS NOT excluded.DisplayName
+                    OR MetricDefinitions.Unit IS NOT excluded.Unit;
                 """;
             var id = metricCommand.Parameters.Add("$id", SqliteType.Text);
             var key = metricCommand.Parameters.Add("$key", SqliteType.Text);
