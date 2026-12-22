@@ -126,7 +126,8 @@ public sealed class TelemetrySpoolTests
         string directory = CreateTempDirectory();
         var invalidWrite = new TelemetryWrite(
             new TelemetryMetricDefinition("metric", "metric", "Test", "Metric", "unit"),
-            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.NotDetected));
+            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.NotDetected),
+            Guid.NewGuid());
         await File.WriteAllTextAsync(
             Path.Combine(directory, "00000000000000000001.pending"),
             JsonSerializer.Serialize(new[] { invalidWrite }));
