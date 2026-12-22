@@ -1562,47 +1562,47 @@ public partial class MainWindow : Window
 
     private void DrawMiniHistories()
     {
-        // Build both 120-point series in one queue pass without LINQ iterator allocations.
         int count=Math.Min(120,_history.Count);
         int skip=_history.Count-count;
-        var cpuValues=new double?[count];
-        var gpuValues=new double?[count];
-        int sourceIndex=0;
-        int targetIndex=0;
-        foreach(var sample in _history)
-        {
-            if(sourceIndex++<skip)continue;
-            cpuValues[targetIndex]=sample.CpuTemp;
-            gpuValues[targetIndex]=sample.GpuTemp;
-            targetIndex++;
-        }
-
-        DrawMiniHistory(CpuMiniHistory,cpuValues,Brushes.MediumPurple);
-        DrawMiniHistory(GpuMiniHistory,gpuValues,Brushes.MediumPurple);
+        DrawMiniHistory(CpuMiniHistory,_history,skip,count,true,Brushes.MediumPurple);
+        DrawMiniHistory(GpuMiniHistory,_history,skip,count,false,Brushes.MediumPurple);
     }
 
-    private static void DrawMiniHistory(Canvas canvas,double?[] values,Brush brush)
+    private static void DrawMiniHistory(
+        Canvas canvas,
+        Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> history,
+        int skip,
+        int count,
+        bool cpu,
+        Brush brush)
     {
         canvas.Children.Clear();
-        if(values.Length<2 || canvas.ActualWidth<10 || canvas.ActualHeight<4)return;
+        if(count<2||canvas.ActualWidth<10||canvas.ActualHeight<4)return;
         double width=canvas.ActualWidth,height=canvas.ActualHeight;
         Polyline? segment=null;
-        for(int i=0;i<values.Length;i++)
+        int index=0;
+        int sourceIndex=0;
+        foreach(var sample in history)
         {
-            var value=values[i];
-            if(!value.HasValue || !double.IsFinite(value.Value))
+            if(sourceIndex++<skip)continue;
+            double? value=cpu?sample.CpuTemp:sample.GpuTemp;
+            if(!value.HasValue||!double.IsFinite(value.Value))
             {
                 segment=null;
+                index++;
                 continue;
             }
+
             if(segment is null)
             {
                 segment=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.85};
                 canvas.Children.Add(segment);
             }
-            double x=i/(double)Math.Max(1,values.Length-1)*width;
+
+            double x=index/(double)Math.Max(1,count-1)*width;
             double y=height-Math.Clamp(value.Value,0,100)/100d*height;
             segment.Points.Add(new Point(x,y));
+            index++;
         }
     }
     private void AutoStart_Changed(object s,RoutedEventArgs e)
