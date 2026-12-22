@@ -1,3 +1,4 @@
+using Xunit;
 using PCMonitorLite;
 using Xunit;
 
