@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     private bool _netPrimed, _pingPending, _networkAdapterInitialized;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
-    private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -122,10 +122,10 @@ public partial class MainWindow : Window
             }
             UpdateNetwork();
             var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
-            var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.OrdinalIgnoreCase);
+            var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
             foreach(var item in fanSensors)
             {
-                string key=$"{item.Type}|{item.Sensor.Identifier}";
+                string key=item.Sensor.Identifier.ToString();
                 double? rpm=item.Sensor.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
                 currentFans[key]=($"{item.Type} · {item.Sensor.Name}",rpm);
                 if(!_fanChannels.ContainsKey(key))
