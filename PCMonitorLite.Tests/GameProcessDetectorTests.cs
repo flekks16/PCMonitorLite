@@ -31,6 +31,16 @@ public sealed class GameProcessDetectorTests
             Path.Combine(root, "steamapps", "common", "Another Game", "Game.exe"), gameDirectory));
     }
 
+    [Theory]
+    [InlineData("EADesktop")]
+    [InlineData("FortniteLauncher")]
+    [InlineData("Game")]
+    [InlineData("LeagueClient")]
+    public void IsForegroundGame_DoesNotTreatLauncherOrGenericProcessAsGame(string processName)
+    {
+        Assert.False(GameProcessDetector.IsForegroundGame(123, 123, processName));
+    }
+
     [Fact]
     public void IsForegroundGame_DoesNotTreatNonForegroundProcessAsGameEvenWithPath()
     {
