@@ -462,10 +462,18 @@ public partial class MainWindow : Window
             {
                 long dropped=telemetryWriter.DroppedSampleCount;
                 long failed=telemetryWriter.FailedSampleCount;
+                int bufferedBatches=telemetryWriter.SpoolPendingBatchCount;
+                long bufferedKilobytes=telemetryWriter.SpoolPendingBytes/1024;
+                long spoolFailures=telemetryWriter.SpoolFailureCount;
+                string storageState=_telemetryStoreReady?"SQLite":"SQLite недоступна";
+                string bufferStatus=bufferedBatches>0
+                    ?$" · резерв {bufferedBatches} пак. / {bufferedKilobytes} КБ"
+                    :string.Empty;
+                string spoolError=spoolFailures>0?$" · ошибок буфера {spoolFailures}":string.Empty;
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
                     : string.Empty;
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · история SQLite · потери {dropped} · ошибки записи {failed}{error}";
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{error}";
             }
             else if(_telemetryInitializationError is { } storageError)
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}";
