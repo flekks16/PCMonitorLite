@@ -2,8 +2,8 @@
 setlocal
 where dotnet >nul 2>nul
 if errorlevel 1 (
-  echo .NET 8 SDK not found.
-  echo Install .NET 8 SDK from https://dotnet.microsoft.com/download/dotnet/8.0 and run this file again.
+  echo .NET 10 SDK not found.
+  echo Install .NET 10 SDK from https://dotnet.microsoft.com/download/dotnet/10.0 and run this file again.
   pause
   exit /b 1
 )
@@ -13,7 +13,7 @@ dotnet publish PCMonitorLite.csproj -c Release -r win-x64 --self-contained true 
 if errorlevel 1 goto failed
 echo.
 echo Build complete. EXE:
-echo bin\Release\net8.0-windows\win-x64\publish\flekks.exe
+echo bin\Release\net10.0-windows\win-x64\publish\flekks.exe
 pause
 exit /b 0
 :failed
