@@ -350,6 +350,7 @@ public partial class MainWindow : Window
     {
         RefreshSystemDriveSnapshotIfDue();
         try
+        {
             // Drop retry state for devices removed from the live tree; otherwise hot-plugged
             // hardware instances would remain strongly referenced for the application lifetime.
             _hardwareUpdateRetryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
