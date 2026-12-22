@@ -61,6 +61,9 @@ public partial class MainWindow : Window
     private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private string _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
+    // Reused on the UI thread; TelemetryWriter copies the batch before returning from TryEnqueueBatch.
+    private readonly List<TelemetryWrite> _telemetryBatchBuffer=new(256);
+    private readonly HashSet<string> _seenSensorIds=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
     private TelemetrySpool? _telemetrySpool;
@@ -665,7 +668,8 @@ public partial class MainWindow : Window
         if(writer is null)return;
 
         var timestamp=DateTimeOffset.UtcNow;
-        var batch=new List<TelemetryWrite>(sensors.Count+_knownSensorMetrics.Count+12);
+        var batch=_telemetryBatchBuffer;
+        batch.Clear();
         DateTimeOffset? hardwareTelemetryTimestamp=null;
 
         // Hardware samples are persisted once per completed background poll and use the
@@ -674,7 +678,8 @@ public partial class MainWindow : Window
             &&hardwareSnapshot.ObservedAt!=_lastHardwareTelemetryObservedAt)
         {
             hardwareTelemetryTimestamp=hardwareSnapshot.ObservedAt;
-            var seenSensorIds=new HashSet<string>(StringComparer.Ordinal);
+            var seenSensorIds=_seenSensorIds;
+            seenSensorIds.Clear();
             foreach(var item in sensors)
             {
                 string metricId=item.MetricId;
