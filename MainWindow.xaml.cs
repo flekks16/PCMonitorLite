@@ -233,10 +233,10 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    string applicationDirectory=Path.Combine(
+                    string applicationDirectory=System.IO.Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                         "flekks");
-                    var recoveredSpool=new TelemetrySpool(Path.Combine(applicationDirectory,"Spool"));
+                    var recoveredSpool=new TelemetrySpool(System.IO.Path.Combine(applicationDirectory,"Spool"));
                     if(writer.TryAttachSpool(recoveredSpool))
                     {
                         _telemetrySpool=recoveredSpool;
