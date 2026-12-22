@@ -28,7 +28,6 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         {
             DataSource = fullPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
             Pooling = true,
             DefaultTimeout = 5
         }.ToString();
