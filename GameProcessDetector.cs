@@ -107,7 +107,7 @@ public static class GameProcessDetector
                         continue;
 
                     string contents = File.ReadAllText(libraryFile);
-                    foreach (Match match in Regex.Matches(contents, "\"path\"\s+\"([^\"]+)\"", RegexOptions.IgnoreCase))
+                    foreach (Match match in Regex.Matches(contents, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
                         discoveredRoots.Add(match.Groups[1].Value.Replace(@"\\", @"\"));
                 }
                 catch
@@ -130,7 +130,7 @@ public static class GameProcessDetector
                         try
                         {
                             string contents = File.ReadAllText(manifest);
-                            Match match = Regex.Match(contents, "\"installdir\"\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                            Match match = Regex.Match(contents, @"""installdir""\s+""([^""]+)""", RegexOptions.IgnoreCase);
                             if (!match.Success)
                                 continue;
 
