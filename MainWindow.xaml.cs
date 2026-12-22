@@ -63,6 +63,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string,(string Name,double? Rpm)> _currentFanReadings=new(StringComparer.Ordinal);
     private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private string _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
+    private HardwareSensorSnapshot? _cachedDiskTemperatureSource, _cachedWearSensorSource;
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private readonly Dictionary<string,TelemetryMetricDefinition> _systemMetricDefinitions=new(StringComparer.Ordinal);
     // Reused on the UI thread; TelemetryWriter copies the batch before returning from TryEnqueueBatch.
@@ -430,24 +431,31 @@ public partial class MainWindow : Window
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)
                 ??Find(sensors,HardwareType.GpuAmd,SensorType.Power)
                 ??Find(sensors,HardwareType.GpuIntel,SensorType.Power);
-            HardwareSensorSnapshot? diskTemperatureSource=null;
-            HardwareSensorSnapshot? wearSensorSource=null;
-            foreach(var sensor in sensors)
+            // Storage sensor discovery only changes with a new hardware snapshot.
+            // Reuse the selected sensor references on the intervening UI ticks.
+            if(isNewHardwareSnapshot||hardwareSnapshot is null)
             {
-                if(sensor.HardwareType!=HardwareType.Storage
-                    ||!sensor.Value.HasValue
-                    ||!float.IsFinite(sensor.Value.Value))
-                    continue;
-                if(diskTemperatureSource is null&&sensor.SensorType==SensorType.Temperature)
-                    diskTemperatureSource=sensor;
-                if(wearSensorSource is null
-                    &&sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
-                    &&sensor.Value.Value>=0
-                    &&sensor.Value.Value<=100)
-                    wearSensorSource=sensor;
-                if(diskTemperatureSource is not null&&wearSensorSource is not null)
-                    break;
+                _cachedDiskTemperatureSource=null;
+                _cachedWearSensorSource=null;
+                foreach(var sensor in sensors)
+                {
+                    if(sensor.HardwareType!=HardwareType.Storage
+                        ||!sensor.Value.HasValue
+                        ||!float.IsFinite(sensor.Value.Value))
+                        continue;
+                    if(_cachedDiskTemperatureSource is null&&sensor.SensorType==SensorType.Temperature)
+                        _cachedDiskTemperatureSource=sensor;
+                    if(_cachedWearSensorSource is null
+                        &&sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
+                        &&sensor.Value.Value>=0
+                        &&sensor.Value.Value<=100)
+                        _cachedWearSensorSource=sensor;
+                    if(_cachedDiskTemperatureSource is not null&&_cachedWearSensorSource is not null)
+                        break;
+                }
             }
+            HardwareSensorSnapshot? diskTemperatureSource=_cachedDiskTemperatureSource;
+            HardwareSensorSnapshot? wearSensorSource=_cachedWearSensorSource;
             float? diskT=diskTemperatureSource?.Value;
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
