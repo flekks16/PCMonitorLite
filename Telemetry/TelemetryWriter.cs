@@ -291,7 +291,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
             {
                 pending = await spool.ReadNextAsync(cancellationToken).ConfigureAwait(false);
                 if (pending is null)
-                    return true;
+                    return spool.PendingBatchCount == 0;
 
                 if (!await TrySaveWithRetriesAsync(pending.Writes, cancellationToken).ConfigureAwait(false))
                 {
