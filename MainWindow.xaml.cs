@@ -64,6 +64,9 @@ public partial class MainWindow : Window
     private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private string _cachedGpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
     private HardwareSensorSnapshot? _cachedDiskTemperatureSource, _cachedWearSensorSource;
+    private HardwareSensorSnapshot? _cachedCpuTemperatureSource, _cachedCpuLoadSource, _cachedCpuClockSource, _cachedCpuPowerSource;
+    private HardwareSensorSnapshot? _cachedGpuTemperatureSource, _cachedGpuLoadSource, _cachedGpuClockSource, _cachedGpuPowerSource;
+    private HardwareSensorSnapshot? _cachedVramUsedSource, _cachedVramTotalSource;
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private readonly Dictionary<string,TelemetryMetricDefinition> _systemMetricDefinitions=new(StringComparer.Ordinal);
     // Reused on the UI thread; TelemetryWriter copies the batch before returning from TryEnqueueBatch.
@@ -401,36 +404,55 @@ public partial class MainWindow : Window
                 &&hardwareSnapshot.ObservedAt!=_lastUiHardwareSnapshotObservedAt;
             if(isNewHardwareSnapshot)
                 _lastUiHardwareSnapshotObservedAt=hardwareSnapshot!.ObservedAt;
-            // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
-            // Never silently substitute a per-core or unrelated load sensor.
-            var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
-            if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.MetricId;
-            var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
-                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core")
-                ??FindSensorForMetricId(sensors,HardwareType.GpuIntel,SensorType.Load,"GPU Core");
-            if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.MetricId;
-            float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
-            float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
-            float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
-            float? cpuP=Find(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Power);
-            float? gpuT=Find(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
-                ??Find(sensors,HardwareType.GpuAmd,SensorType.Temperature)
-                ??Find(sensors,HardwareType.GpuIntel,SensorType.Temperature);
-            float? gpuL=Find(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
-                ??Find(sensors,HardwareType.GpuAmd,SensorType.Load)
-                ??Find(sensors,HardwareType.GpuIntel,SensorType.Load);
-            float? gpuF=Find(sensors,HardwareType.GpuNvidia,SensorType.Clock)
-                ??Find(sensors,HardwareType.GpuAmd,SensorType.Clock)
-                ??Find(sensors,HardwareType.GpuIntel,SensorType.Clock);
-            float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used")
-                ??FindDataInGb(sensors,HardwareType.GpuAmd,"GPU Memory Used")
-                ??FindDataInGb(sensors,HardwareType.GpuIntel,"GPU Memory Used");
-            float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total")
-                ??FindDataInGb(sensors,HardwareType.GpuAmd,"GPU Memory Total")
-                ??FindDataInGb(sensors,HardwareType.GpuIntel,"GPU Memory Total");
-            float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)
-                ??Find(sensors,HardwareType.GpuAmd,SensorType.Power)
-                ??Find(sensors,HardwareType.GpuIntel,SensorType.Power);
+            if(isNewHardwareSnapshot||hardwareSnapshot is null)
+            {
+                // Resolve all dashboard sensors once per immutable hardware snapshot.
+                // The worker publishes a new snapshot every poll; repeated UI ticks can
+                // reuse these references without rescanning the full sensor collection.
+                _cachedCpuTemperatureSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature);
+                _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Load);
+                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Clock);
+                _cachedCpuPowerSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Power);
+                _cachedGpuTemperatureSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
+                    ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Temperature)
+                    ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Temperature);
+                _cachedGpuLoadSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
+                    ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Load)
+                    ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Load);
+                _cachedGpuClockSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Clock)
+                    ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Clock)
+                    ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Clock);
+                _cachedVramUsedSource=FindDataSensor(sensors,HardwareType.GpuNvidia,"GPU Memory Used")
+                    ??FindDataSensor(sensors,HardwareType.GpuAmd,"GPU Memory Used")
+                    ??FindDataSensor(sensors,HardwareType.GpuIntel,"GPU Memory Used");
+                _cachedVramTotalSource=FindDataSensor(sensors,HardwareType.GpuNvidia,"GPU Memory Total")
+                    ??FindDataSensor(sensors,HardwareType.GpuAmd,"GPU Memory Total")
+                    ??FindDataSensor(sensors,HardwareType.GpuIntel,"GPU Memory Total");
+                _cachedGpuPowerSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Power)
+                    ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Power)
+                    ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Power);
+                var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
+                if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.MetricId;
+                var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
+                    ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core")
+                    ??FindSensorForMetricId(sensors,HardwareType.GpuIntel,SensorType.Load,"GPU Core");
+                if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.MetricId;
+            }
+
+            float? cpuT=_cachedCpuTemperatureSource?.Value;
+            float? cpuL=_cachedCpuLoadSource?.Value;
+            float? cpuF=_cachedCpuClockSource?.Value;
+            float? cpuP=_cachedCpuPowerSource?.Value;
+            float? gpuT=_cachedGpuTemperatureSource?.Value;
+            float? gpuL=_cachedGpuLoadSource?.Value;
+            float? gpuF=_cachedGpuClockSource?.Value;
+            float? vram=GetDataInGb(_cachedVramUsedSource);
+            float? vramTotal=GetDataInGb(_cachedVramTotalSource);
+            float? gpuP=_cachedGpuPowerSource?.Value;
             // Storage sensor discovery only changes with a new hardware snapshot.
             // Reuse the selected sensor references on the intervening UI ticks.
             if(isNewHardwareSnapshot||hardwareSnapshot is null)
