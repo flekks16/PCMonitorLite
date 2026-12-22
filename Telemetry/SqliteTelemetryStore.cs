@@ -222,6 +222,41 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         }
     }
 
+    public async Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT MetricId, MetricKey, Component, DisplayName, Unit
+                FROM MetricDefinitions
+                ORDER BY Component COLLATE NOCASE, DisplayName COLLATE NOCASE, MetricId COLLATE BINARY;
+                """;
+
+            var definitions = new List<TelemetryMetricDefinition>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                definitions.Add(new TelemetryMetricDefinition(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetString(4)));
+            }
+            return definitions;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<int> DeleteSamplesBeforeAsync(
         DateTimeOffset cutoffUtc,
         CancellationToken cancellationToken = default)
