@@ -57,6 +57,7 @@ public partial class MainWindow : Window
     private Task? _systemDriveRefreshTask;
     private DateTime? _lastSystemDriveTelemetryObservedAt;
     private DateTimeOffset? _lastHardwareTelemetryObservedAt;
+    private DateTimeOffset? _lastUiHardwareSnapshotObservedAt;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -351,10 +352,12 @@ public partial class MainWindow : Window
         RefreshSystemDriveSnapshotIfDue();
         try
         {
-            // Drop retry state for devices removed from the live tree; otherwise hot-plugged
-            // hardware instances would remain strongly referenced for the application lifetime.
             var hardwareSnapshot=_hardwareMonitor.LatestSnapshot;
             IReadOnlyList<HardwareSensorSnapshot> sensors=hardwareSnapshot?.Sensors??Array.Empty<HardwareSensorSnapshot>();
+            bool isNewHardwareSnapshot=hardwareSnapshot is { Error:null }
+                &&hardwareSnapshot.ObservedAt!=_lastUiHardwareSnapshotObservedAt;
+            if(isNewHardwareSnapshot)
+                _lastUiHardwareSnapshotObservedAt=hardwareSnapshot!.ObservedAt;
             // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
             // Never silently substitute a per-core or unrelated load sensor.
             var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
@@ -444,11 +447,11 @@ public partial class MainWindow : Window
             EnqueueTelemetrySnapshot(sensors,hardwareSnapshot,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal,driveSnapshot);
             var fanSensors=sensors.Where(x=>x.SensorType==SensorType.Fan).ToList();
             var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
-            DateTime fanObservedAt=DateTime.UtcNow;
+            DateTime fanNowUtc=DateTime.UtcNow;
             foreach(var item in fanSensors)
             {
                 string key=item.MetricId;
-                double? rpm=item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
+                double? rpm=!item.UpdateFailed&&item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
                 currentFans[key]=($"{item.HardwareType} · {item.Name}",rpm);
                 if(!_fanChannels.TryGetValue(key,out var view))
                 {
@@ -459,19 +462,23 @@ public partial class MainWindow : Window
                     _fanChannels[key]=view;
                 }
                 view.Name=currentFans[key].Name;
-                view.LastSeenUtc=fanObservedAt;
+                if(isNewHardwareSnapshot)
+                    view.LastSeenUtc=hardwareSnapshot!.ObservedAt.UtcDateTime;
             }
             int activeFanChannels=0,unavailableFanChannels=0;
             foreach(var entry in _fanChannels)
             {
                 bool present=currentFans.TryGetValue(entry.Key,out var current);
-                bool available=present&&current.Rpm.HasValue;
+                bool unavailable=entry.Value.LastSeenUtc.HasValue
+                    &&(fanNowUtc-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
+                bool available=present&&current.Rpm.HasValue&&!unavailable;
                 entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} об/мин":present?$"{current.Name}: Н/Д":$"{entry.Value.Name} · Н/Д";
-                entry.Value.History.Enqueue(available?current.Rpm:null);
-                while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
-                DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
-
-                bool unavailable=entry.Value.LastSeenUtc.HasValue&&(fanObservedAt-entry.Value.LastSeenUtc.Value).TotalSeconds>30;
+                if(isNewHardwareSnapshot)
+                {
+                    entry.Value.History.Enqueue(available?current.Rpm:null);
+                    while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
+                    DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
+                }
                 if(unavailable) unavailableFanChannels++;
                 else activeFanChannels++;
                 if(unavailable!=entry.Value.IsUnavailable)
@@ -506,7 +513,12 @@ public partial class MainWindow : Window
                 FanAvailability.Text=$"Активные каналы: {activeFanChannels}. Недоступные более 30 секунд: {unavailableFanChannels}.";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.SensorType==SensorType.Control&&x.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawMiniHistories();
+            if(isNewHardwareSnapshot)
+            {
+                _history.Enqueue((hardwareSnapshot!.ObservedAt.LocalDateTime,cpuL,gpuL,cpuT,gpuT));
+                while(_history.Count>900)_history.Dequeue();
+                DrawMiniHistories();
+            }
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
