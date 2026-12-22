@@ -51,6 +51,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
+    private TelemetrySpool? _telemetrySpool;
+    private bool _telemetryStoreReady;
     private Task? _telemetryInitializationTask;
     private string? _telemetryInitializationError;
     private bool _shutdownStarted, _allowClose;
@@ -108,45 +110,73 @@ public partial class MainWindow : Window
     private async Task InitializeTelemetryAsync()
     {
         SqliteTelemetryStore? store=null;
+        TelemetrySpool? spool=null;
         try
         {
-            string dataDirectory=System.IO.Path.Combine(
+            string applicationDirectory=System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "flekks","Data");
+                "flekks");
+            string dataDirectory=System.IO.Path.Combine(applicationDirectory,"Data");
             Directory.CreateDirectory(dataDirectory);
-            string databasePath=System.IO.Path.Combine(dataDirectory,"flekks.db");
-            store=new SqliteTelemetryStore(databasePath);
-            await store.InitializeAsync();
-
-            // Keep at least the latest 24 hours of samples; cleanup uses an exclusive cutoff.
             try
             {
-                int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
-                if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
+                spool=new TelemetrySpool(System.IO.Path.Combine(applicationDirectory,"Spool"));
             }
-            catch(Exception retentionError)
+            catch(Exception spoolError)
             {
-                // A cleanup failure must not disable telemetry collection or startup.
-                Debug.WriteLine("Initial telemetry retention cleanup failed: "+retentionError);
+                Debug.WriteLine("Telemetry disk spool initialization failed: "+spoolError);
+                _telemetryInitializationError="Резервный буфер недоступен: "+spoolError.Message;
             }
 
-            // Restore hardware sensor definitions before polling starts writing again.
-            // System metrics are intentionally excluded: they are emitted independently
-            // and must not be marked NotDetected by the hardware-sensor reconciliation pass.
-            var storedDefinitions=await store.ReadMetricDefinitionsAsync();
-            foreach(var definition in storedDefinitions)
+            string databasePath=System.IO.Path.Combine(dataDirectory,"flekks.db");
+            store=new SqliteTelemetryStore(databasePath);
+            bool storeReady=false;
+            try
             {
-                if(Enum.TryParse<HardwareType>(definition.Component,out var hardwareType)
-                    &&Enum.IsDefined(hardwareType))
-                    _knownSensorMetrics[definition.MetricId]=definition;
+                await store.InitializeAsync();
+                storeReady=true;
+            }
+            catch(Exception databaseError)
+            {
+                _telemetryInitializationError=databaseError.Message;
+                Debug.WriteLine("Primary telemetry database is unavailable; collection will use the disk spool: "+databaseError);
             }
 
-            var writer=new TelemetryWriter(store);
+            if(storeReady)
+            {
+                // Keep at least the latest 24 hours of samples; cleanup uses an exclusive cutoff.
+                try
+                {
+                    int deletedSamples=await store.DeleteSamplesBeforeAsync(DateTimeOffset.UtcNow.AddHours(-24));
+                    if(deletedSamples>0)Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples.");
+                }
+                catch(Exception retentionError)
+                {
+                    Debug.WriteLine("Initial telemetry retention cleanup failed: "+retentionError);
+                }
+
+                await RestoreTelemetryMetricDefinitionsAsync(store);
+            }
+
+            var writer=new TelemetryWriter(store,spool:spool);
             _telemetryStore=store;
             _telemetryWriter=writer;
+            _telemetrySpool=spool;
+            _telemetryStoreReady=storeReady;
             store=null;
-            _telemetryInitializationError=null;
-            StatusText.Text="Телеметрия запущена · история сохраняется локально.";
+            spool=null;
+
+            if(_telemetryStoreReady)
+            {
+                _telemetryInitializationError=null;
+                StatusText.Text="Телеметрия запущена · история сохраняется локально.";
+            }
+            else
+            {
+                StatusText.Text=_telemetrySpool is null
+                    ?"SQLite недоступна · резервный буфер не создан."
+                    :"SQLite недоступна · данные временно сохраняются в резервный буфер.";
+            }
         }
         catch(Exception ex)
         {
@@ -157,6 +187,19 @@ public partial class MainWindow : Window
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
             }
             StatusText.Text="Сохранение истории недоступно: "+ex.Message;
+        }
+    }
+
+    private async Task RestoreTelemetryMetricDefinitionsAsync(SqliteTelemetryStore store)
+    {
+        // Restore hardware sensor definitions before polling resumes writing.
+        // System metrics are emitted independently and must not be reconciled as missing hardware.
+        var storedDefinitions=await store.ReadMetricDefinitionsAsync();
+        foreach(var definition in storedDefinitions)
+        {
+            if(Enum.TryParse<HardwareType>(definition.Component,out var hardwareType)
+                &&Enum.IsDefined(hardwareType))
+                _knownSensorMetrics[definition.MetricId]=definition;
         }
     }
 
