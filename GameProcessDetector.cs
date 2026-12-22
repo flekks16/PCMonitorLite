@@ -212,7 +212,8 @@ public static class GameProcessDetector
             @"SOFTWARE\WOW6432Node\Electronic Arts",
             @"SOFTWARE\Ubisoft",
             @"SOFTWARE\WOW6432Node\Ubisoft",
-            @"SOFTWARE\Blizzard Entertainment"
+            @"SOFTWARE\Blizzard Entertainment",
+            @"SOFTWARE\WOW6432Node\Blizzard Entertainment"
         };
 
         RegistryKey[] hives = { Registry.LocalMachine, Registry.CurrentUser };
@@ -275,7 +276,20 @@ public static class GameProcessDetector
             @"C:\Program Files\EA Games",
             @"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games",
             @"C:\Program Files\Ubisoft\Ubisoft Game Launcher\games",
-            @"C:\Program Files (x86)\Battle.net",
+            @"C:\Program Files (x86)\World of Warcraft",
+            @"C:\Program Files\World of Warcraft",
+            @"C:\Program Files (x86)\Overwatch",
+            @"C:\Program Files\Diablo IV",
+            @"C:\Program Files (x86)\Diablo IV",
+            @"C:\Program Files\Rockstar Games",
+            @"C:\Program Files (x86)\Rockstar Games",
+            @"C:\Program Files\Amazon Games",
+            @"C:\Program Files (x86)\Amazon Games",
+            @"C:\Program Files\Riot Games",
+            @"C:\Program Files (x86)\Riot Games",
+            @"C:\GOG Games",
+            @"C:\Program Files\GOG Galaxy\Games",
+            @"C:\Program Files (x86)\GOG Galaxy\Games",
             @"C:\XboxGames",
             @"D:\XboxGames"
         };
@@ -299,6 +313,8 @@ public static class GameProcessDetector
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             AddDirectory(directories, Path.Combine(userProfile, "GOG Games"));
             AddDirectory(directories, Path.Combine(userProfile, "Games"));
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            AddDirectory(directories, Path.Combine(appData, "itch", "apps"));
         }
         catch { }
     }
