@@ -22,6 +22,14 @@ public static class SqliteErrorClassifier
     public const int NotDatabase = 26;
     public const int NoMemory = 7;
 
+    public static bool IsBusyOrLocked(int errorCode, int extendedErrorCode)
+    {
+        int primaryCode = extendedErrorCode != 0
+            ? extendedErrorCode & 0xFF
+            : errorCode & 0xFF;
+        return primaryCode is Busy or Locked;
+    }
+
     public static SqliteFailureKind Classify(int errorCode, int extendedErrorCode)
     {
         // Extended SQLite result codes retain the primary result code in the low byte.
