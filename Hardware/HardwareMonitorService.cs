@@ -109,13 +109,12 @@ internal sealed class HardwareMonitorService
                     }
                 }
 
-                consecutiveSessionFailures=0;
-
                 while(!cancellationToken.IsCancellationRequested)
                 {
                     try
                     {
                         PollHardware();
+                        consecutiveSessionFailures=0;
                     }
                     catch(Exception ex)
                     {
