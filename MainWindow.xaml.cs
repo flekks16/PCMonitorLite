@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using LibreHardwareMonitor.Hardware;
 using PCMonitorLite.Telemetry;
+using PCMonitorLite.Hardware;
 
 namespace PCMonitorLite;
 
@@ -24,6 +25,7 @@ public partial class MainWindow : Window
         "cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"
     };
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
+    private readonly HardwareUpdateRetryPolicy<IHardware> _hardwareUpdateRetryPolicy = new();
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly DispatcherTimer _historyRefreshTimer = new() { Interval=TimeSpan.FromSeconds(5) };
@@ -341,7 +343,7 @@ public partial class MainWindow : Window
     private void UpdateReadings()
     {
         try {
-            var visitor=new UpdateVisitor(); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
+            var visitor=new UpdateVisitor(_hardwareUpdateRetryPolicy,DateTimeOffset.UtcNow); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
             // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
             // Never silently substitute a per-core or unrelated load sensor.
             var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
@@ -1515,4 +1517,47 @@ public partial class MainWindow : Window
     private sealed record NetworkSnapshot(DateTime ObservedAt,string? AdapterId,long BytesReceived,long BytesSent,IPAddress? Gateway,IReadOnlyList<NetworkAdapterOption>? AdapterOptions);
     private sealed record PingResult(string DisplayText,double? RoundtripTimeMs,TelemetryValueStatus Status);
 }
-internal sealed class UpdateVisitor:IVisitor { public HashSet<IHardware> FailedHardware { get; }=new(); public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){try{h.Update();}catch{FailedHardware.Add(h);return;}foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
+internal sealed class UpdateVisitor:IVisitor
+{
+    private readonly HardwareUpdateRetryPolicy<IHardware> _retryPolicy;
+    private readonly DateTimeOffset _nowUtc;
+
+    public UpdateVisitor(HardwareUpdateRetryPolicy<IHardware> retryPolicy,DateTimeOffset nowUtc)
+    {
+        _retryPolicy=retryPolicy??throw new ArgumentNullException(nameof(retryPolicy));
+        _nowUtc=nowUtc;
+    }
+
+    public HashSet<IHardware> FailedHardware { get; }=new();
+    public void VisitComputer(IComputer computer)=>computer.Traverse(this);
+
+    public void VisitHardware(IHardware hardware)
+    {
+        if(!_retryPolicy.ShouldAttempt(hardware,_nowUtc))
+        {
+            FailedHardware.Add(hardware);
+            return;
+        }
+
+        try
+        {
+            hardware.Update();
+            _retryPolicy.RecordSuccess(hardware);
+        }
+        catch(Exception ex)
+        {
+            TimeSpan retryDelay=_retryPolicy.RecordFailure(hardware,_nowUtc);
+            FailedHardware.Add(hardware);
+            Debug.WriteLine(
+                $"Hardware update failed for {hardware.HardwareType} '{hardware.Name}'. " +
+                $"Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
+            return;
+        }
+
+        foreach(var subHardware in hardware.SubHardware)
+            subHardware.Accept(this);
+    }
+
+    public void VisitSensor(ISensor sensor){}
+    public void VisitParameter(IParameter parameter){}
+}
