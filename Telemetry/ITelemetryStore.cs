@@ -11,6 +11,9 @@ public interface ITelemetryStore : IAsyncDisposable
         IReadOnlyCollection<TelemetryWrite> batch,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(
         string metricId,
         DateTimeOffset fromUtc,
