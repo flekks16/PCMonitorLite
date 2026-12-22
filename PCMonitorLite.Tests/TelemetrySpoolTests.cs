@@ -162,6 +162,25 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public void Spool_QuarantinesMaximumSequenceFileAndRemainsUsable()
+    {
+        string directory = CreateTempDirectory();
+        string exhaustedPath = Path.Combine(
+            directory,
+            long.MaxValue.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".pending");
+        File.WriteAllText(exhaustedPath, "unusable sequence file");
+
+        var spool = new TelemetrySpool(directory);
+
+        Assert.False(File.Exists(exhaustedPath));
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
+        Assert.True(spool.TryEnqueue(CreateBatch("after-overflow"), out var error), error);
+        Assert.Equal(1, spool.PendingBatchCount);
+    }
+
+    [Fact]
     public void Spool_RejectsSequenceOverflowWithoutCreatingAnotherFile()
     {
         string directory = CreateTempDirectory();
