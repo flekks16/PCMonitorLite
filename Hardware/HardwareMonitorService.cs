@@ -66,6 +66,10 @@ internal sealed class HardwareMonitorService
     {
         try
         {
+            // A close request may arrive before this dedicated worker is scheduled.
+            if(cancellationToken.IsCancellationRequested)
+                return;
+
             // Construct and use the LibreHardwareMonitor Computer exclusively on this worker.
             _computer=new Computer
             {
@@ -75,6 +79,11 @@ internal sealed class HardwareMonitorService
                 IsStorageEnabled=true,
                 IsNetworkEnabled=true
             };
+
+            // Do not initialize hardware after shutdown has already been requested.
+            if(cancellationToken.IsCancellationRequested)
+                return;
+
             _computer.Open();
             while(!cancellationToken.IsCancellationRequested)
             {
