@@ -148,7 +148,7 @@ public partial class MainWindow : Window
                 DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} GB ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} GB{Environment.NewLine}Общий объём: {driveTotal:0.0} GB{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
             }
             UpdateNetwork();
-            EnqueueTelemetrySnapshot(sensors,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
+            EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
             var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
             var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
             DateTime fanObservedAt=DateTime.UtcNow;
@@ -244,6 +244,7 @@ public partial class MainWindow : Window
     }
     private void EnqueueTelemetrySnapshot(
         IReadOnlyCollection<(HardwareType Type,ISensor Sensor)> sensors,
+        IReadOnlySet<IHardware> failedHardware,
         bool memoryAvailable,double memoryUsedGb,double memoryFreeGb,double memoryTotalGb,
         double commitUsedGb,double commitFreeGb,double commitTotalGb)
     {
@@ -266,6 +267,8 @@ public partial class MainWindow : Window
                 new TelemetrySample(timestamp,value,status)));
         }
 
+        AddFailedHardwareMetrics(batch,_computer.Hardware,failedHardware,false,timestamp);
+
         AddSystemMetric(batch,"system/memory/used_gb","memory","Оперативная память · занято","GB",memoryAvailable?memoryUsedGb:null);
         AddSystemMetric(batch,"system/memory/available_gb","memory","Оперативная память · доступно","GB",memoryAvailable?memoryFreeGb:null);
         AddSystemMetric(batch,"system/memory/total_gb","memory","Оперативная память · всего","GB",memoryAvailable?memoryTotalGb:null);
@@ -278,7 +281,57 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,$"network/{adapterSuffix}/download_kbps","network","Сеть · входящая скорость","KB/s",_currentNetworkDownKbps);
         AddSystemMetric(batch,$"network/{adapterSuffix}/upload_kbps","network","Сеть · исходящая скорость","KB/s",_currentNetworkUpKbps);
 
+        try
+        {
+            var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed);
+            if(drive is not null)
+            {
+                double total=drive.TotalSize/1073741824d;
+                double free=drive.AvailableFreeSpace/1073741824d;
+                double used=Math.Max(0,total-free);
+                AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",used);
+                AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",free);
+                AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",total);
+                AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",total>0?used/total*100:null);
+            }
+            else
+            {
+                AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",null);
+                AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
+                AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",null);
+                AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
+            }
+        }
+        catch
+        {
+            AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",null);
+            AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
+            AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",null);
+            AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
+        }
+
         writer.TryEnqueueBatch(batch);
+    }
+
+    private static void AddFailedHardwareMetrics(
+        ICollection<TelemetryWrite> batch,IEnumerable<IHardware> hardware,
+        IReadOnlySet<IHardware> failedHardware,bool parentFailed,DateTimeOffset timestamp)
+    {
+        foreach(var device in hardware)
+        {
+            bool failed=parentFailed||failedHardware.Contains(device);
+            if(failed)
+            {
+                foreach(var sensor in device.Sensors)
+                {
+                    string metricId=sensor.Identifier.ToString();
+                    batch.Add(new TelemetryWrite(
+                        new TelemetryMetricDefinition(metricId,metricId,device.HardwareType.ToString(),sensor.Name,GetTelemetryUnit(sensor)),
+                        new TelemetrySample(timestamp,null,TelemetryValueStatus.UpdateFailed)));
+                }
+            }
+            AddFailedHardwareMetrics(batch,device.SubHardware,failedHardware,failed,timestamp);
+        }
     }
 
     private static void AddSystemMetric(
