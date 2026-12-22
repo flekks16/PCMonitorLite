@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -32,7 +33,10 @@ public partial class MainWindow : Window
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
-    private double? _currentNetworkDownKbps, _currentNetworkUpKbps;
+    private Task? _telemetryInitializationTask;
+    private string? _telemetryInitializationError;
+    private bool _shutdownStarted, _allowClose;
+    private double? _currentNetworkDownKiBps, _currentNetworkUpKiBps;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -56,6 +60,13 @@ public partial class MainWindow : Window
         UpdateSecondaryCardColumns();
         LoadNetworkAdapterPreference();
 
+        _telemetryInitializationTask=InitializeTelemetryAsync();
+        await _telemetryInitializationTask;
+    }
+
+    private async Task InitializeTelemetryAsync()
+    {
+        SqliteTelemetryStore? store=null;
         try
         {
             string dataDirectory=System.IO.Path.Combine(
@@ -63,20 +74,25 @@ public partial class MainWindow : Window
                 "flekks","Data");
             Directory.CreateDirectory(dataDirectory);
             string databasePath=System.IO.Path.Combine(dataDirectory,"flekks.db");
-            var store=new SqliteTelemetryStore(databasePath);
+            store=new SqliteTelemetryStore(databasePath);
             await store.InitializeAsync();
+
+            var writer=new TelemetryWriter(store);
             _telemetryStore=store;
-            _telemetryWriter=new TelemetryWriter(store);
+            _telemetryWriter=writer;
+            store=null;
+            _telemetryInitializationError=null;
             StatusText.Text="Телеметрия запущена · история сохраняется локально.";
         }
         catch(Exception ex)
         {
-            StatusText.Text="Сохранение истории недоступно: "+ex.Message;
-            if(_telemetryStore is not null)
+            _telemetryInitializationError=ex.Message;
+            if(store is not null)
             {
-                await _telemetryStore.DisposeAsync();
-                _telemetryStore=null;
+                try { await store.DisposeAsync(); }
+                catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
             }
+            StatusText.Text="Сохранение истории недоступно: "+ex.Message;
         }
     }
 
@@ -237,8 +253,13 @@ public partial class MainWindow : Window
             {
                 long dropped=telemetryWriter.DroppedSampleCount;
                 long failed=telemetryWriter.FailedSampleCount;
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · история SQLite · потери {dropped} · ошибки записи {failed}";
+                string error=telemetryWriter.LastError is { Length: > 0 } lastError
+                    ? " · последняя ошибка: "+lastError
+                    : string.Empty;
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · история SQLite · потери {dropped} · ошибки записи {failed}{error}";
             }
+            else if(_telemetryInitializationError is { } storageError)
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}";
             else
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика";
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
@@ -290,8 +311,8 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
 
         string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_kbps","network","Сеть · входящая скорость","KB/s",_currentNetworkDownKbps);
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_kbps","network","Сеть · исходящая скорость","KB/s",_currentNetworkUpKbps);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_kib_per_sec","network","Сеть · входящая скорость","KiB/s",_currentNetworkDownKiBps);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_kib_per_sec","network","Сеть · исходящая скорость","KiB/s",_currentNetworkUpKiBps);
 
         try
         {
@@ -481,7 +502,7 @@ public partial class MainWindow : Window
 
             if(selected is null)
             {
-                _currentNetworkDownKbps=null; _currentNetworkUpKbps=null;
+                _currentNetworkDownKiBps=null; _currentNetworkUpKiBps=null;
                 _netPrimed=false; _activeAdapterId=null;
                 NetDown.Text="↓ Н/Д"; NetUp.Text="↑ Н/Д";
                 _networkHistory.Enqueue((null,null));
@@ -498,7 +519,7 @@ public partial class MainWindow : Window
                 double sec=Math.Max((now-_lastNet).TotalSeconds,.1);
                 double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec/1024d:null;
                 double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec/1024d:null;
-                _currentNetworkDownKbps=down; _currentNetworkUpKbps=up;
+                _currentNetworkDownKiBps=down; _currentNetworkUpKiBps=up;
                 NetDown.Text=down.HasValue?$"↓ {down.Value:0.0} KB/s":"↓ —";
                 NetUp.Text=up.HasValue?$"↑ {up.Value:0.0} KB/s":"↑ —";
                 _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true;
@@ -523,7 +544,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            _currentNetworkDownKbps=null; _currentNetworkUpKbps=null;
+            _currentNetworkDownKiBps=null; _currentNetworkUpKiBps=null;
             _netPrimed=false;
             NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
             PingText.Text="Проверка сети временно недоступна";
@@ -713,28 +734,56 @@ public partial class MainWindow : Window
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} W":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} GB":"Н/Д";
-    protected override async void OnClosed(EventArgs e)
+    protected override async void OnClosing(CancelEventArgs e)
     {
-        _timer.Stop();_processTimer.Stop();
+        base.OnClosing(e);
+        if(e.Cancel||_allowClose)return;
+
+        // Keep the window alive until asynchronous initialization and accepted writes finish.
+        e.Cancel=true;
+        if(_shutdownStarted)return;
+        _shutdownStarted=true;
+
+        _timer.Stop();
+        _processTimer.Stop();
         var h=new WindowInteropHelper(this).Handle;
         if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);
         _source?.RemoveHook(WndProc);
-        _computer.Close();_overlay?.Close();
+        _computer.Close();
+        _overlay?.Close();
+
+        try
+        {
+            if(_telemetryInitializationTask is not null)
+                await _telemetryInitializationTask;
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Telemetry initialization wait failed: "+ex);
+        }
+
         try
         {
             if(_telemetryWriter is not null)
                 await _telemetryWriter.DisposeAsync();
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Telemetry writer shutdown failed: "+ex);
+        }
+
+        try
+        {
             if(_telemetryStore is not null)
                 await _telemetryStore.DisposeAsync();
         }
         catch(Exception ex)
         {
-            Debug.WriteLine("Telemetry shutdown failed: "+ex);
+            Debug.WriteLine("Telemetry store shutdown failed: "+ex);
         }
-        finally
-        {
-            base.OnClosed(e);
-        }
+
+        _allowClose=true;
+        Close();
     }
     private sealed record ProcRow(string Name,string Cpu);
     private sealed record NetworkAdapterOption(string Id,string Name);
