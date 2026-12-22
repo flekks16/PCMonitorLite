@@ -325,7 +325,15 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             await using var command = connection.CreateCommand();
             command.CommandText = "DELETE FROM TelemetrySamples WHERE TimestampUtcMs < $cutoff;";
             command.Parameters.AddWithValue("$cutoff", cutoffUtc.ToUniversalTime().ToUnixTimeMilliseconds());
-            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            int deletedSamples = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            // Retention can remove the last sample for a metric. Rebuild the in-memory
+            // latest-state cache so deleted metrics do not remain rooted indefinitely and
+            // a later unavailable heartbeat is not suppressed by a state that no longer exists.
+            if (deletedSamples > 0)
+                await LoadLatestSampleStatesAsync(connection, cancellationToken).ConfigureAwait(false);
+
+            return deletedSamples;
         }
         finally
         {
