@@ -24,9 +24,7 @@ public partial class MainWindow : Window
     {
         "cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"
     };
-    private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
-    private readonly HardwareUpdateRetryPolicy<IHardware> _hardwareUpdateRetryPolicy = new();
-    private string? _hardwareInitializationError;
+    private readonly HardwareMonitorService _hardwareMonitor=new();
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly DispatcherTimer _historyRefreshTimer = new() { Interval=TimeSpan.FromSeconds(5) };
@@ -81,8 +79,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        try { _computer.Open(); _hardwareInitializationError=null; StatusText.Text="Датчики и системная телеметрия запущены."; }
-        catch(Exception ex) { _hardwareInitializationError=ex.Message; StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
+        _hardwareMonitor.Start();
+        StatusText.Text="Аппаратные датчики запускаются в фоновом потоке.";
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
@@ -354,8 +352,8 @@ public partial class MainWindow : Window
         {
             // Drop retry state for devices removed from the live tree; otherwise hot-plugged
             // hardware instances would remain strongly referenced for the application lifetime.
-            _hardwareUpdateRetryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
-            var visitor=new UpdateVisitor(_hardwareUpdateRetryPolicy,DateTimeOffset.UtcNow); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
+            var hardwareSnapshot=_hardwareMonitor.LatestSnapshot;
+            IReadOnlyList<HardwareSensorSnapshot> sensors=hardwareSnapshot?.Sensors??Array.Empty<HardwareSensorSnapshot>();
             // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
             // Never silently substitute a per-core or unrelated load sensor.
             var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
@@ -373,18 +371,18 @@ public partial class MainWindow : Window
             float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used");
             float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
-            var storageSensors=EnumerateStorageSensors(_computer.Hardware,visitor.FailedHardware).ToList();
+            var storageSensors=sensors.Where(x=>x.HardwareType==HardwareType.Storage).ToList();
             var diskTemperatureSource=storageSensors.FirstOrDefault(x=>
-                x.Sensor.SensorType==SensorType.Temperature
-                &&x.Sensor.Value.HasValue
-                &&float.IsFinite(x.Sensor.Value.Value));
-            float? diskT=diskTemperatureSource.Sensor?.Value;
+                x.SensorType==SensorType.Temperature
+                &&x.Value.HasValue
+                &&float.IsFinite(x.Value.Value));
+            float? diskT=diskTemperatureSource?.Value;
             var wearSensorSource=storageSensors.FirstOrDefault(x=>
-                x.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
-                &&x.Sensor.Value.HasValue
-                &&float.IsFinite(x.Sensor.Value.Value)
-                &&x.Sensor.Value.Value>=0
-                &&x.Sensor.Value.Value<=100);
+                x.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)
+                &&x.Value.HasValue
+                &&float.IsFinite(x.Value.Value)
+                &&x.Value.Value>=0
+                &&x.Value.Value<=100);
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
@@ -434,23 +432,23 @@ public partial class MainWindow : Window
                 DiskInfo.Text=$"{driveSnapshot.Name} · занято {FmtCapacity(driveUsed)} / {FmtCapacity(driveTotal)} · свободно {FmtCapacity(driveFree)}";
                 DiskUsageBar.Visibility=Visibility.Visible;
                 DiskUsageBar.Value=drivePercent;
-                string temperatureDevice=diskTemperatureSource.Hardware?.Name??"устройство не определено";
-                string wearDevice=wearSensorSource.Hardware?.Name??"устройство не определено";
-                DiskWear.Text=wearSensorSource.Sensor?.Value is float wear
+                string temperatureDevice=diskTemperatureSource?.HardwareName??"устройство не определено";
+                string wearDevice=wearSensorSource?.HardwareName??"устройство не определено";
+                DiskWear.Text=wearSensorSource?.Value is float wear
                     ?$"Износ датчика {wearDevice}: {wear:0}%"
                     :"Износ ресурса: датчик недоступен";
-                DiskExtra.Text=$"Логический том: {driveSnapshot.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource.Sensor?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Данные диска обновлены: {driveSnapshot.ObservedAt.ToLocalTime():HH:mm:ss}{(driveStale? " · данные устарели":string.Empty)}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {driveSnapshot.Name} и могут относиться к другому накопителю.";
+                DiskExtra.Text=$"Логический том: {driveSnapshot.Name}{Environment.NewLine}Занято: {FmtCapacity(driveUsed)} ({drivePercent:0}%){Environment.NewLine}Свободно: {FmtCapacity(driveFree)}{Environment.NewLine}Общий объём: {FmtCapacity(driveTotal)}{Environment.NewLine}Температура: {FmtTemp(diskT)} · {temperatureDevice}{Environment.NewLine}Износ ресурса: {(wearSensorSource?.Value is float w?$"{w:0}% · {wearDevice}":"нет достоверного датчика")}{Environment.NewLine}Данные диска обновлены: {driveSnapshot.ObservedAt.ToLocalTime():HH:mm:ss}{(driveStale? " · данные устарели":string.Empty)}{Environment.NewLine}Аппаратные датчики Storage не сопоставлены с логическим томом {driveSnapshot.Name} и могут относиться к другому накопителю.";
             }
             UpdateNetwork();
-            EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal,driveSnapshot);
-            var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
+            EnqueueTelemetrySnapshot(sensors,hardwareSnapshot,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal,driveSnapshot);
+            var fanSensors=sensors.Where(x=>x.SensorType==SensorType.Fan).ToList();
             var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.Ordinal);
             DateTime fanObservedAt=DateTime.UtcNow;
             foreach(var item in fanSensors)
             {
-                string key=item.Sensor.Identifier.ToString();
-                double? rpm=item.Sensor.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
-                currentFans[key]=($"{item.Type} · {item.Sensor.Name}",rpm);
+                string key=item.MetricId;
+                double? rpm=item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
+                currentFans[key]=($"{item.HardwareType} · {item.Name}",rpm);
                 if(!_fanChannels.TryGetValue(key,out var view))
                 {
                     view=new FanChannelView();
@@ -506,7 +504,7 @@ public partial class MainWindow : Window
             else
                 FanAvailability.Text=$"Активные каналы: {activeFanChannels}. Недоступные более 30 секунд: {unavailableFanChannels}.";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
-            var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
+            var throttle=sensors.Any(x=>x.SensorType==SensorType.Control&&x.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawMiniHistories();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
@@ -526,11 +524,16 @@ public partial class MainWindow : Window
                     OverlayButton.Content="Оверлей · F10";
                 }
             }
-            string hardwareStatus=visitor.FailedHardware.Count>0
-                ?$" · ошибки опроса датчиков: {visitor.FailedHardware.Count}"
-                :_hardwareInitializationError is { Length: > 0 } hardwareError
-                    ? " · датчики не инициализированы: "+hardwareError+" (после устранения причины перезапустите приложение)"
-                    : string.Empty;
+            int failedHardwareCount=hardwareSnapshot?.FailedHardwareCount??0;
+            string hardwareStatus=failedHardwareCount>0
+                ?$" · ошибки опроса датчиков: {failedHardwareCount}"
+                :hardwareSnapshot?.Error is { Length: > 0 } hardwareError
+                    ? " · "+hardwareError
+                    :hardwareSnapshot is null
+                        ? " · датчики инициализируются"
+                        :DateTimeOffset.UtcNow-hardwareSnapshot.ObservedAt>TimeSpan.FromSeconds(3)
+                            ? " · последнее измерение датчиков устарело"
+                            :string.Empty;
 
             if(_telemetryWriter is { } telemetryWriter)
             {
@@ -567,9 +570,11 @@ public partial class MainWindow : Window
             }
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
+    private DateTimeOffset? _lastHardwareTelemetryObservedAt;
+
     private void EnqueueTelemetrySnapshot(
-        IReadOnlyCollection<(HardwareType Type,ISensor Sensor)> sensors,
-        IReadOnlySet<IHardware> failedHardware,
+        IReadOnlyCollection<HardwareSensorSnapshot> sensors,
+        HardwareMonitorSnapshot? hardwareSnapshot,
         bool memoryAvailable,double memoryUsedGb,double memoryFreeGb,double memoryTotalGb,
         double commitUsedGb,double commitFreeGb,double commitTotalGb,
         SystemDriveSnapshot? driveSnapshot)
@@ -579,31 +584,41 @@ public partial class MainWindow : Window
 
         var timestamp=DateTimeOffset.UtcNow;
         var batch=new List<TelemetryWrite>(sensors.Count+_knownSensorMetrics.Count+12);
-        var seenSensorIds=new HashSet<string>(StringComparer.Ordinal);
+        DateTimeOffset? hardwareTelemetryTimestamp=null;
 
-        foreach(var item in sensors)
+        // Hardware samples are persisted once per completed background poll and use the
+        // poll's actual observation time, not the UI timer's potentially repeated timestamp.
+        if(hardwareSnapshot is { Error:null }
+            &&hardwareSnapshot.ObservedAt!=_lastHardwareTelemetryObservedAt)
         {
-            string metricId=item.Sensor.Identifier.ToString();
-            float? raw=item.Sensor.Value;
-            bool available=raw.HasValue&&float.IsFinite(raw.Value);
-            double? value=available?raw!.Value:null;
-            var status=available?TelemetryValueStatus.Available:TelemetryValueStatus.TemporarilyUnavailable;
-            var definition=new TelemetryMetricDefinition(
-                metricId,metricId,item.Type.ToString(),item.Sensor.Name,GetTelemetryUnit(item.Sensor));
-            _knownSensorMetrics[metricId]=definition;
-            seenSensorIds.Add(metricId);
-            batch.Add(new TelemetryWrite(definition,new TelemetrySample(timestamp,value,status)));
-        }
+            hardwareTelemetryTimestamp=hardwareSnapshot.ObservedAt;
+            var seenSensorIds=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var item in sensors)
+            {
+                string metricId=item.MetricId;
+                bool available=!item.UpdateFailed
+                    &&item.Value.HasValue
+                    &&float.IsFinite(item.Value.Value);
+                double? value=available?item.Value!.Value:null;
+                var status=item.UpdateFailed
+                    ?TelemetryValueStatus.UpdateFailed
+                    :available?TelemetryValueStatus.Available:TelemetryValueStatus.TemporarilyUnavailable;
+                var definition=new TelemetryMetricDefinition(
+                    metricId,metricId,item.HardwareType.ToString(),item.Name,item.Unit);
+                _knownSensorMetrics[metricId]=definition;
+                seenSensorIds.Add(metricId);
+                batch.Add(new TelemetryWrite(definition,
+                    new TelemetrySample(hardwareTelemetryTimestamp.Value,value,status)));
+            }
 
-        AddFailedHardwareMetrics(batch,_computer.Hardware,failedHardware,false,timestamp,_knownSensorMetrics,seenSensorIds);
-
-        // A sensor known earlier in this session but absent from the current hardware
-        // enumeration is recorded explicitly instead of silently disappearing from history.
-        foreach(var entry in _knownSensorMetrics)
-        {
-            if(seenSensorIds.Contains(entry.Key))continue;
-            batch.Add(new TelemetryWrite(entry.Value,
-                new TelemetrySample(timestamp,null,TelemetryValueStatus.NotDetected)));
+            // Sensors absent from a successful full enumeration are explicitly marked
+            // NotDetected. A failed polling cycle does not falsely mark devices detached.
+            foreach(var entry in _knownSensorMetrics)
+            {
+                if(seenSensorIds.Contains(entry.Key))continue;
+                batch.Add(new TelemetryWrite(entry.Value,
+                    new TelemetrySample(hardwareTelemetryTimestamp.Value,null,TelemetryValueStatus.NotDetected)));
+            }
         }
 
         AddSystemMetric(batch,timestamp,"system/memory/used_gb","memory","Оперативная память · занято","GB",memoryAvailable?memoryUsedGb:null);
@@ -639,32 +654,12 @@ public partial class MainWindow : Window
         }
 
         bool batchAccepted=writer.TryEnqueueBatch(batch);
-        if(batchAccepted&&driveTelemetryTimestamp.HasValue&&driveSnapshot is not null)
-            _lastSystemDriveTelemetryObservedAt=driveSnapshot.ObservedAt;
-    }
-
-    private static void AddFailedHardwareMetrics(
-        ICollection<TelemetryWrite> batch,IEnumerable<IHardware> hardware,
-        IReadOnlySet<IHardware> failedHardware,bool parentFailed,DateTimeOffset timestamp,
-        IDictionary<string,TelemetryMetricDefinition> knownMetrics,ISet<string> seenMetricIds)
-    {
-        foreach(var device in hardware)
+        if(batchAccepted)
         {
-            bool failed=parentFailed||failedHardware.Contains(device);
-            if(failed)
-            {
-                foreach(var sensor in device.Sensors)
-                {
-                    string metricId=sensor.Identifier.ToString();
-                    var definition=new TelemetryMetricDefinition(
-                        metricId,metricId,device.HardwareType.ToString(),sensor.Name,GetTelemetryUnit(sensor));
-                    knownMetrics[metricId]=definition;
-                    seenMetricIds.Add(metricId);
-                    batch.Add(new TelemetryWrite(definition,
-                        new TelemetrySample(timestamp,null,TelemetryValueStatus.UpdateFailed)));
-                }
-            }
-            AddFailedHardwareMetrics(batch,device.SubHardware,failedHardware,failed,timestamp,knownMetrics,seenMetricIds);
+            if(hardwareTelemetryTimestamp.HasValue)
+                _lastHardwareTelemetryObservedAt=hardwareTelemetryTimestamp.Value;
+            if(driveTelemetryTimestamp.HasValue&&driveSnapshot is not null)
+                _lastSystemDriveTelemetryObservedAt=driveSnapshot.ObservedAt;
         }
     }
 
@@ -735,31 +730,6 @@ public partial class MainWindow : Window
         {
             return new SystemDriveSnapshot(false,string.Empty,0,0,observedAt,ex.Message);
         }
-    }
-
-    private static string GetTelemetryUnit(ISensor sensor)
-    {
-        return sensor.SensorType.ToString() switch
-        {
-            "Temperature"=>"°C",
-            "Load" or "Control" or "Level" or "Humidity"=>"%",
-            "Clock"=>"MHz",
-            "Frequency"=>"Hz",
-            "Power"=>"W",
-            "Fan"=>"RPM",
-            "Voltage"=>"V",
-            "Current"=>"A",
-            "Flow"=>"L/h",
-            "Factor"=>"1",
-            "Data"=>"GB",
-            "SmallData"=>"MB",
-            "Throughput"=>"B/s",
-            "TimeSpan"=>"s",
-            "Energy"=>"mWh",
-            "Noise"=>"dBA",
-            "Conductivity"=>"µS/cm",
-            _=>""
-        };
     }
 
     private void LoadNetworkAdapterPreference()
@@ -1160,22 +1130,24 @@ public partial class MainWindow : Window
             }
         }
     }
-    private static string FormatExtraSensors(List<(HardwareType Type,ISensor Sensor)> sensors,params HardwareType[] hardwareTypes)
+    private static string FormatExtraSensors(IReadOnlyList<HardwareSensorSnapshot> sensors,params HardwareType[] hardwareTypes)
     {
         var items=sensors
-            .Where(x=>hardwareTypes.Contains(x.Type)
-                && x.Sensor.Value.HasValue
-                && x.Sensor.SensorType is SensorType.Temperature or SensorType.Clock or SensorType.Power)
+            .Where(x=>hardwareTypes.Contains(x.HardwareType)
+                && !x.UpdateFailed
+                && x.Value.HasValue
+                && float.IsFinite(x.Value.Value)
+                && x.SensorType is SensorType.Temperature or SensorType.Clock or SensorType.Power)
             .Select(x=>
             {
-                string unit=x.Sensor.SensorType switch
+                string unit=x.SensorType switch
                 {
                     SensorType.Temperature=>"°C",
                     SensorType.Clock=>"МГц",
                     SensorType.Power=>"Вт",
                     _=>string.Empty
                 };
-                return $"{x.Sensor.Name}: {x.Sensor.Value:0.0} {unit}";
+                return $"{x.Name}: {x.Value:0.0} {unit}";
             })
             .Distinct()
             .Take(8)
@@ -1392,29 +1364,7 @@ public partial class MainWindow : Window
     }
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
-    private static IEnumerable<IHardware> EnumerateHardware(IEnumerable<IHardware> hardware)
-    {
-        foreach(var device in hardware)
-        {
-            yield return device;
-            foreach(var child in EnumerateHardware(device.SubHardware))
-                yield return child;
-        }
-    }
-    private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
-    private static IEnumerable<(IHardware? Hardware,ISensor Sensor)> EnumerateStorageSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed)
-    {
-        foreach(var hardware in list)
-        {
-            if(failed.Contains(hardware))continue;
-            if(hardware.HardwareType==HardwareType.Storage)
-                foreach(var sensor in hardware.Sensors)
-                    yield return(hardware,sensor);
-            foreach(var sub in EnumerateStorageSensors(hardware.SubHardware,failed))
-                yield return sub;
-        }
-    }
-    private static float? FindDataInGb(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,string sensorName)
+    private static float? FindDataInGb(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,string sensorName)
     {
         // LibreHardwareMonitor SmallData sensors report MB, while Data sensors report GB.
         // Normalize both paths to GB before the dashboard and overlay format the value.
@@ -1422,14 +1372,28 @@ public partial class MainWindow : Window
         if(megabytes.HasValue)return megabytes.Value/1024f;
         return Find(sensors,hardwareType,SensorType.Data,sensorName);
     }
-    private static ISensor? FindSensorForMetricId(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
+    private static HardwareSensorSnapshot? FindSensorForMetricId(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
     {
-        var matches=sensors.Where(x=>x.Type==hardwareType&&x.Sensor.SensorType==sensorType&&x.Sensor.Value.HasValue).ToList();
+        var matches=sensors.Where(x=>x.HardwareType==hardwareType
+            &&x.SensorType==sensorType
+            &&!x.UpdateFailed
+            &&x.Value.HasValue
+            &&float.IsFinite(x.Value.Value)).ToList();
         if(preferredName is not null)
-            return matches.FirstOrDefault(x=>x.Sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase)).Sensor;
-        return matches.FirstOrDefault().Sensor;
+            return matches.FirstOrDefault(x=>x.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase));
+        return matches.FirstOrDefault();
     }
-    private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
+    private static float? Find(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? name=null)
+    {
+        var matches=sensors.Where(x=>x.HardwareType==hardwareType
+            &&x.SensorType==sensorType
+            &&!x.UpdateFailed
+            &&x.Value.HasValue
+            &&float.IsFinite(x.Value.Value)).ToList();
+        if(name is not null)
+            return matches.FirstOrDefault(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase))?.Value;
+        return matches.FirstOrDefault()?.Value;
+    }
     private static string FmtCapacity(double gigabytes)=>gigabytes>=1024?$"{gigabytes/1024:0.00} ТБ":$"{gigabytes:0.0} ГБ";
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
@@ -1491,11 +1455,11 @@ public partial class MainWindow : Window
 
         try
         {
-            await Task.Run(() => _computer.Close()).WaitAsync(TimeSpan.FromMilliseconds(500));
+            await _hardwareMonitor.StopAsync(TimeSpan.FromSeconds(2));
         }
         catch(TimeoutException)
         {
-            Debug.WriteLine("Hardware monitor shutdown exceeded its 500 ms budget; leaving final cleanup to process teardown.");
+            Debug.WriteLine("Hardware monitor did not stop within two seconds; it will close its own LibreHardwareMonitor instance when the active poll returns. No concurrent Close call will be made.");
         }
         catch(Exception ex)
         {
@@ -1591,48 +1555,4 @@ public partial class MainWindow : Window
     private sealed record NetworkAdapterOption(string Id,string Name);
     private sealed record NetworkSnapshot(DateTime ObservedAt,string? AdapterId,long BytesReceived,long BytesSent,IPAddress? Gateway,IReadOnlyList<NetworkAdapterOption>? AdapterOptions);
     private sealed record PingResult(string DisplayText,double? RoundtripTimeMs,TelemetryValueStatus Status);
-}
-internal sealed class UpdateVisitor:IVisitor
-{
-    private readonly HardwareUpdateRetryPolicy<IHardware> _retryPolicy;
-    private readonly DateTimeOffset _nowUtc;
-
-    public UpdateVisitor(HardwareUpdateRetryPolicy<IHardware> retryPolicy,DateTimeOffset nowUtc)
-    {
-        _retryPolicy=retryPolicy??throw new ArgumentNullException(nameof(retryPolicy));
-        _nowUtc=nowUtc;
-    }
-
-    public HashSet<IHardware> FailedHardware { get; }=new(ReferenceEqualityComparer.Instance);
-    public void VisitComputer(IComputer computer)=>computer.Traverse(this);
-
-    public void VisitHardware(IHardware hardware)
-    {
-        if(!_retryPolicy.ShouldAttempt(hardware,_nowUtc))
-        {
-            FailedHardware.Add(hardware);
-            return;
-        }
-
-        try
-        {
-            hardware.Update();
-            _retryPolicy.RecordSuccess(hardware);
-        }
-        catch(Exception ex)
-        {
-            TimeSpan retryDelay=_retryPolicy.RecordFailure(hardware,_nowUtc);
-            FailedHardware.Add(hardware);
-            Debug.WriteLine(
-                $"Hardware update failed for {hardware.HardwareType} '{hardware.Name}'. " +
-                $"Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
-            return;
-        }
-
-        foreach(var subHardware in hardware.SubHardware)
-            subHardware.Accept(this);
-    }
-
-    public void VisitSensor(ISensor sensor){}
-    public void VisitParameter(IParameter parameter){}
 }
