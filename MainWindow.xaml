@@ -1,7 +1,7 @@
 <Window x:Class="PCMonitorLite.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PC Monitor Lite"
+        Title="flekks"
         Width="1100" Height="780" MinWidth="820" MinHeight="640"
         Background="#101116" Foreground="#F2F0F7"
         WindowStartupLocation="CenterScreen"
@@ -94,7 +94,7 @@
         <Border Grid.Row="0" Background="#171720" BorderBrush="#302D3A" BorderThickness="0,0,0,1" Padding="22,16">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left">
-                    <TextBlock Text="PC MONITOR LITE" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                    <TextBlock Text="flekks" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
                     <TextBlock Text="HARDWARE MONITORING" FontSize="10" CharacterSpacing="180" Foreground="{StaticResource MutedBrush}" Margin="1,4,0,0"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
