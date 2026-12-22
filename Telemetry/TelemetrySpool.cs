@@ -100,6 +100,12 @@ public sealed class TelemetrySpool
         if (batch.Count == 0)
             return true;
 
+        if (batch.Any(write => !IsValidWrite(write)))
+        {
+            error = "Telemetry spool batch contains an invalid metric or sample.";
+            return false;
+        }
+
         byte[] payload;
         try
         {
@@ -117,6 +123,12 @@ public sealed class TelemetrySpool
                 || payload.LongLength > _maxPendingBytes - _pendingBytes)
             {
                 error = $"Telemetry spool limit reached ({_pending.Count} batches, {_pendingBytes} bytes).";
+                return false;
+            }
+
+            if (_nextSequence <= 0 || _nextSequence == long.MaxValue)
+            {
+                error = "Telemetry spool sequence space is exhausted.";
                 return false;
             }
 
