@@ -8,6 +8,16 @@ internal sealed record SafeEnumerationResult<T>(IReadOnlyList<T> Items,bool IsCo
 /// </summary>
 internal static class SafeEnumeration
 {
+    public static void RetainOnlyIfComplete<T>(
+        HardwareUpdateRetryPolicy<T> retryPolicy,
+        SafeEnumerationResult<T> snapshot) where T:class
+    {
+        ArgumentNullException.ThrowIfNull(retryPolicy);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if(snapshot.IsComplete)
+            retryPolicy.RetainOnly(snapshot.Items);
+    }
+
     public static SafeEnumerationResult<T> Snapshot<T>(Func<IEnumerable<T>> getItems)
     {
         ArgumentNullException.ThrowIfNull(getItems);
