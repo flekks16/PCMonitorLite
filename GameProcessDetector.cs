@@ -31,6 +31,14 @@ public static class GameProcessDetector
         "Minecraft.Windows"
     };
 
+    private static readonly string[] LauncherApplicationNames =
+    {
+        "Steam", "Epic Games Launcher", "EA app", "EA Desktop",
+        "Ubisoft Connect", "Uplay", "GOG GALAXY", "Battle.net",
+        "Rockstar Games Launcher", "Amazon Games", "Riot Client",
+        "itch", "Xbox"
+    };
+
     private static readonly object CacheLock = new();
     private static string[] _installedGameDirectories = Array.Empty<string>();
     private static DateTime _nextRefreshUtc = DateTime.MinValue;
@@ -259,16 +267,13 @@ public static class GameProcessDetector
         if (string.IsNullOrWhiteSpace(displayName))
             return false;
 
-        string[] launcherNames =
+        foreach (string launcherName in LauncherApplicationNames)
         {
-            "Steam", "Epic Games Launcher", "EA app", "EA Desktop",
-            "Ubisoft Connect", "Uplay", "GOG GALAXY", "Battle.net",
-            "Rockstar Games Launcher", "Amazon Games", "Riot Client",
-            "itch", "Xbox"
-        };
+            if (displayName.Contains(launcherName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
 
-        return launcherNames.Any(name =>
-            displayName.Contains(name, StringComparison.OrdinalIgnoreCase));
+        return false;
     }
 
     private static bool IsSupportedPublisher(string? publisher, string? displayName, string registryPath)
