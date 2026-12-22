@@ -67,6 +67,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public long SpoolFailureCount => Interlocked.Read(ref _spoolFailureCount);
     public int SpoolPendingBatchCount => _spool?.PendingBatchCount ?? 0;
     public long SpoolPendingBytes => _spool?.PendingBytes ?? 0;
+    public int SpoolQuarantinedBatchCount => _spool?.QuarantinedBatchCount ?? 0;
     public string? LastError => Volatile.Read(ref _lastError);
     public bool IsWorkerStopped => _workerTask.IsCompleted;
 
@@ -228,6 +229,14 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
                 _spool.Remove(pending);
                 replayed++;
+            }
+            catch (TelemetrySpoolCorruptBatchException ex)
+            {
+                // The corrupt file has already been moved to quarantine. Count it against
+                // this replay cycle, then continue with the next oldest durable batch.
+                replayed++;
+                Volatile.Write(ref _lastError,
+                    $"Corrupt telemetry batch {ex.Sequence} was quarantined; continuing spool replay.");
             }
             catch (Exception ex)
             {
