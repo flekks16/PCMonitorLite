@@ -824,7 +824,10 @@ public partial class MainWindow : Window
             if(_selectedAdapterId is null)key?.DeleteValue("NetworkAdapterId",false);
             else key?.SetValue("NetworkAdapterId",_selectedAdapterId);
         }
-        catch { }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Network adapter preference could not be saved: "+ex);
+        }
         _netPrimed=false;
     }
 
