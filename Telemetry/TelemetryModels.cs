@@ -32,3 +32,26 @@ public sealed record TelemetryWrite(
     TelemetryMetricDefinition Metric,
     TelemetrySample Sample,
     Guid EventId = default);
+
+
+/// <summary>
+/// Validates finite telemetry values against the semantics of their persisted unit.
+/// Unknown and legitimately signed units are intentionally left unrestricted.
+/// </summary>
+public static class TelemetryValueValidator
+{
+    public static bool IsValid(TelemetryMetricDefinition metric, double value)
+    {
+        ArgumentNullException.ThrowIfNull(metric);
+        if (!double.IsFinite(value))
+            return false;
+
+        return metric.Unit switch
+        {
+            "%" => value is >= 0d and <= 100d,
+            "GB" or "MB" or "RPM" or "MHz" or "Hz" or "B/s" or "ms" or "s"
+                or "L/h" or "mWh" or "dBA" or "µS/cm" => value >= 0d,
+            _ => true
+        };
+    }
+}

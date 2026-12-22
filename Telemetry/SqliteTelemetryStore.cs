@@ -441,6 +441,8 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
             throw new ArgumentOutOfRangeException(nameof(item), "Telemetry status is not a defined enum value.");
         if (item.Sample.Value.HasValue && !double.IsFinite(item.Sample.Value.Value))
             throw new ArgumentOutOfRangeException(nameof(item), "Telemetry values must be finite or null.");
+        if (item.Sample.Value.HasValue && !TelemetryValueValidator.IsValid(item.Metric, item.Sample.Value.Value))
+            throw new ArgumentOutOfRangeException(nameof(item), "Telemetry value is outside the expected range for its unit.");
         if (item.Sample.Value.HasValue && item.Sample.Status != TelemetryValueStatus.Available)
             throw new ArgumentException("A numeric value must have Available status.", nameof(item));
         if (!item.Sample.Value.HasValue && item.Sample.Status == TelemetryValueStatus.Available)

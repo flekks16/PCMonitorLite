@@ -310,7 +310,7 @@ public sealed class TelemetrySpool
             || string.IsNullOrWhiteSpace(metric.DisplayName)
             || metric.Unit is null
             || !Enum.IsDefined(sample.Status)
-            || (sample.Value.HasValue && !double.IsFinite(sample.Value.Value)))
+            || (sample.Value.HasValue && !TelemetryValueValidator.IsValid(metric, sample.Value.Value)))
         {
             return false;
         }
