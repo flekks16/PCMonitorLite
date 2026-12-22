@@ -262,8 +262,13 @@ public sealed class SqliteTelemetryStoreTests
 
         Assert.Equal(3, samples.Count);
         Assert.Equal(
-            new[] { 60L, 120L, 240L },
-            samples.Select(sample => (long)(sample.TimestampUtc - start).TotalSeconds));
+            new[]
+            {
+                start.AddSeconds(60).ToUnixTimeMilliseconds(),
+                start.AddSeconds(120).ToUnixTimeMilliseconds(),
+                start.AddSeconds(240).ToUnixTimeMilliseconds()
+            },
+            samples.Select(sample => sample.TimestampUtc.ToUnixTimeMilliseconds()));
     }
 
     [Fact]
@@ -297,8 +302,13 @@ public sealed class SqliteTelemetryStoreTests
 
         Assert.Equal(3, samples.Count);
         Assert.Equal(
-            new[] { 60L, 120L, 240L },
-            samples.Select(sample => (long)(sample.TimestampUtc - start).TotalSeconds));
+            new[]
+            {
+                start.AddSeconds(60).ToUnixTimeMilliseconds(),
+                start.AddSeconds(120).ToUnixTimeMilliseconds(),
+                start.AddSeconds(240).ToUnixTimeMilliseconds()
+            },
+            samples.Select(sample => sample.TimestampUtc.ToUnixTimeMilliseconds()));
     }
 
     [Fact]
