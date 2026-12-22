@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly DispatcherTimer _historyRefreshTimer = new() { Interval=TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _retentionTimer = new() { Interval=TimeSpan.FromHours(1) };
+    private readonly DispatcherTimer _telemetryRetryTimer = new() { Interval=TimeSpan.FromSeconds(30) };
     private Task? _retentionCleanupTask;
     private Task? _historyRefreshTask;
     private bool _historyRefreshRunning;
@@ -33,6 +34,7 @@ public partial class MainWindow : Window
     private DateTimeOffset _cachedHistoryFromUtc, _cachedHistoryToUtc;
     private bool _hasCachedPersistentHistory;
     private bool _retentionCleanupRunning;
+    private bool _telemetryRecoveryRunning;
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent;
@@ -64,6 +66,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
+        _telemetryRetryTimer.Tick += async (_,_) => await RetryTelemetryInitializationAsync();
         _historyRefreshTimer.Tick += (_,_) => { if(!_historyRefreshRunning)_historyRefreshTask=RefreshPersistentHistoryAsync(); };
         UpdateReadings(); UpdateProcesses();
     }
@@ -90,6 +93,8 @@ public partial class MainWindow : Window
             HistoryCanvas.Children.Clear();
             _hasCachedPersistentHistory=false;
             HistoryCaption.Text="История SQLite недоступна: не удалось инициализировать хранилище.";
+            StatusText.Text="Сохранение истории недоступно. Повторная попытка подключения через 30 секунд.";
+            _telemetryRetryTimer.Start();
         }
     }
 
@@ -145,6 +150,37 @@ public partial class MainWindow : Window
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
             }
             StatusText.Text="Сохранение истории недоступно: "+ex.Message;
+        }
+    }
+
+    private async Task RetryTelemetryInitializationAsync()
+    {
+        if(_shutdownStarted||_telemetryRecoveryRunning||_telemetryStore is not null)return;
+        _telemetryRecoveryRunning=true;
+        _telemetryRetryTimer.Stop();
+        try
+        {
+            StatusText.Text="Повторное подключение к локальной истории телеметрии...";
+            _telemetryInitializationTask=InitializeTelemetryAsync();
+            await _telemetryInitializationTask;
+            if(_shutdownStarted||_telemetryStore is null)return;
+
+            ResolveHistoryMetricIdsFromCatalog();
+            _retentionTimer.Start();
+            _historyRefreshTask=RefreshPersistentHistoryAsync();
+            await _historyRefreshTask;
+            if(_shutdownStarted)return;
+            _historyRefreshTimer.Start();
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Telemetry recovery attempt failed: "+ex);
+            StatusText.Text="История телеметрии пока недоступна. Повторная попытка через 30 секунд.";
+        }
+        finally
+        {
+            _telemetryRecoveryRunning=false;
+            if(!_shutdownStarted&&_telemetryStore is null)_telemetryRetryTimer.Start();
         }
     }
 
@@ -969,6 +1005,7 @@ public partial class MainWindow : Window
         _processTimer.Stop();
         _retentionTimer.Stop();
         _historyRefreshTimer.Stop();
+        _telemetryRetryTimer.Stop();
         try
         {
             var h=new WindowInteropHelper(this).Handle;
