@@ -368,7 +368,7 @@ public partial class MainWindow : Window
         if(_overlay?.IsVisible==true)
         {
             _overlay.Hide();
-            _overlayManuallyHidden=true;
+            _overlayManuallyHidden=GameOnlyCheck.IsChecked==true;
             OverlayButton.Content="Оверлей · F10";
             return;
         }
@@ -602,6 +602,11 @@ public partial class MainWindow : Window
                     overlay.Show();
                     OverlayButton.Content="Скрыть · F10";
                 }
+            }
+            else
+            {
+                // A manual hide only suppresses automatic display while Game Only is enabled.
+                _overlayManuallyHidden=false;
             }
             int failedHardwareCount=hardwareSnapshot?.FailedHardwareCount??0;
             string hardwareStatus=failedHardwareCount>0
