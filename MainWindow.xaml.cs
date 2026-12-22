@@ -519,6 +519,12 @@ public partial class MainWindow : Window
                     OverlayButton.Content="Оверлей · F10";
                 }
             }
+            string hardwareStatus=visitor.FailedHardware.Count>0
+                ?$" · ошибки опроса датчиков: {visitor.FailedHardware.Count}"
+                :_hardwareInitializationError is { Length: > 0 } hardwareError
+                    ? " · датчики не инициализированы: "+hardwareError+" (после устранения причины перезапустите приложение)"
+                    : string.Empty;
+
             if(_telemetryWriter is { } telemetryWriter)
             {
                 long dropped=telemetryWriter.DroppedSampleCount;
@@ -542,23 +548,14 @@ public partial class MainWindow : Window
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
                     : string.Empty;
-                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
-                    ? " · датчики не инициализированы: "+hardwareError
-                    : string.Empty;
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{sqliteFailures}{quarantineStatus}{error}{hardwareStatus}";
             }
             else if(_telemetryInitializationError is { } storageError)
             {
-                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
-                    ? " · датчики не инициализированы: "+hardwareError
-                    : string.Empty;
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}{hardwareStatus}";
             }
             else
             {
-                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
-                    ? " · датчики не инициализированы: "+hardwareError
-                    : string.Empty;
                 StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика{hardwareStatus}";
             }
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
