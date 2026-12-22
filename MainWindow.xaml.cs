@@ -1023,6 +1023,8 @@ public partial class MainWindow : Window
             var gatewayTask=PingAddressAsync(gateway);
             var internetTask=PingAddressAsync(IPAddress.Parse("1.1.1.1"));
             await Task.WhenAll(gatewayTask,internetTask);
+            if(_shutdownStarted)return;
+
             var gatewayResult=await gatewayTask;
             var internetResult=await internetTask;
             PingText.Text=$"{gatewayResult.DisplayText} · Интернет {internetResult.DisplayText}";
@@ -1030,7 +1032,8 @@ public partial class MainWindow : Window
         }
         catch(Exception ex)
         {
-            PingText.Text="Проверка сети временно недоступна";
+            if(!_shutdownStarted)
+                PingText.Text="Проверка сети временно недоступна";
             Debug.WriteLine("Network ping update failed: "+ex);
         }
         finally
