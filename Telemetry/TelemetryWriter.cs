@@ -320,8 +320,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
             // The writer is already shutting down.
         }
 
-        bool spoolCompleted = _spool is not null;
-        if (_spool is null)
+        bool spoolCompleted = pendingBatches.Count == 0 || _spool is not null;
+        if (_spool is null && pendingBatches.Count > 0)
         {
             foreach (var batch in pendingBatches)
             {
@@ -331,7 +331,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
             Volatile.Write(ref _lastError,
                 "Emergency shutdown could not preserve telemetry because the disk spool is unavailable.");
         }
-        else
+        else if (_spool is not null)
         {
             long failedBeforeSpooling = FailedSampleCount;
             long spoolFailuresBefore = SpoolFailureCount;
