@@ -79,7 +79,7 @@ public partial class MainWindow : Window
             float? vramTotal=Find(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??Find(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
             float? diskT=Find(sensors,HardwareType.Storage,SensorType.Temperature);
-            var mem=new MEMORYSTATUSEX(); GlobalMemoryStatusEx(mem); double total=mem.ullTotalPhys/1073741824d, free=mem.ullAvailPhys/1073741824d, used=total-free;
+            var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
             UpdateTemperatureRing(CpuTempRing,cpuT); UpdateTemperatureRing(GpuTempRing,gpuT);
@@ -90,14 +90,16 @@ public partial class MainWindow : Window
             if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
             if(gpuL.HasValue) GpuLoadBar.Value=Math.Clamp(gpuL.Value,0,100);
             VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
-            double ramPercent=Math.Clamp(used/Math.Max(total,1)*100,0,100);
-            RamUsed.Text=$"{used:0.0} / {total:0.0} GB"; RamPercent.Text=$"Использование {ramPercent:0}% · доступно {free:0.0} GB";
-            RamUsageBar.Value=ramPercent;
-            RamExtra.Text=$"Физическая память: {total:0.0} GB{Environment.NewLine}Занято: {used:0.0} GB{Environment.NewLine}Доступно: {free:0.0} GB{Environment.NewLine}Загрузка: {ramPercent:0}%";
-            double commitTotal=mem.ullTotalPageFile/1073741824d, commitFree=mem.ullAvailPageFile/1073741824d, commitUsed=Math.Max(0,commitTotal-commitFree);
+            double ramPercent=memoryAvailable?Math.Clamp(used/total*100,0,100):0;
+            RamUsed.Text=memoryAvailable?$"{used:0.0} / {total:0.0} GB":"Н/Д";
+            RamPercent.Text=memoryAvailable?$"Использование {ramPercent:0}% · доступно {free:0.0} GB":"Сведения об оперативной памяти недоступны";
+            RamUsageBar.Visibility=memoryAvailable?Visibility.Visible:Visibility.Collapsed;
+            if(memoryAvailable)RamUsageBar.Value=ramPercent;
+            RamExtra.Text=memoryAvailable?$"Физическая память: {total:0.0} GB{Environment.NewLine}Занято: {used:0.0} GB{Environment.NewLine}Доступно: {free:0.0} GB{Environment.NewLine}Загрузка: {ramPercent:0}%":"Windows не предоставила сведения об оперативной памяти. Значения не подменяются нулями.";
+            double commitTotal=memoryAvailable?mem.ullTotalPageFile/1073741824d:0, commitFree=memoryAvailable?mem.ullAvailPageFile/1073741824d:0, commitUsed=memoryAvailable?Math.Max(0,commitTotal-commitFree):0;
             double commitPercent=commitTotal>0?Math.Clamp(commitUsed/commitTotal*100,0,100):0;
-            VirtualMemoryUsed.Text=$"{commitUsed:0.0} / {commitTotal:0.0} GB";
-            VirtualMemoryPercent.Text=commitTotal>0?$"Выделено {commitPercent:0}% · лимит доступен {commitFree:0.0} GB":"Commit: Н/Д";
+            VirtualMemoryUsed.Text=commitTotal>0?$"{commitUsed:0.0} / {commitTotal:0.0} GB":"Н/Д";
+            VirtualMemoryPercent.Text=commitTotal>0?$"Выделено {commitPercent:0}% · лимит доступен {commitFree:0.0} GB":"Сведения о виртуальной памяти недоступны";
             VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
             if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
             DiskTemp.Text=FmtTemp(diskT);
@@ -128,7 +130,7 @@ public partial class MainWindow : Window
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
-            _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),$"{used:0.0}G",vram.HasValue?FmtData(vram):"Н/Д");
+            _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0}G":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
                 bool gameRunning=IsGameRunning();
