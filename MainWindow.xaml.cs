@@ -75,8 +75,10 @@ public partial class MainWindow : Window
         ResolveHistoryMetricIdsFromCatalog();
         if(_telemetryStore is not null)
         {
+            _retentionTimer.Start();
             _historyRefreshTask=RefreshPersistentHistoryAsync();
             await _historyRefreshTask;
+            if(_shutdownStarted)return;
             _historyRefreshTimer.Start();
         }
     }
@@ -120,7 +122,6 @@ public partial class MainWindow : Window
             var writer=new TelemetryWriter(store);
             _telemetryStore=store;
             _telemetryWriter=writer;
-            _retentionTimer.Start();
             store=null;
             _telemetryInitializationError=null;
             StatusText.Text="Телеметрия запущена · история сохраняется локально.";
