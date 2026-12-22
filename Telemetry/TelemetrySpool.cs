@@ -71,7 +71,13 @@ public sealed class TelemetrySpool
             _pending[sequence] = new SpoolEntry(sequence, file, length);
             _pendingBytes += length;
             if (sequence == long.MaxValue)
-                throw new InvalidDataException("Telemetry spool sequence reached its maximum supported value.");
+            {
+                // A maximum sequence cannot be advanced safely. Quarantine this isolated
+                // file instead of making the entire spool unavailable at startup.
+                QuarantineFile(file);
+                continue;
+            }
+
             _nextSequence = Math.Max(_nextSequence, sequence + 1);
         }
     }
