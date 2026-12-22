@@ -1390,8 +1390,8 @@ public partial class MainWindow : Window
         if(_changing)return;
         try
         {
-            using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true);
-            if(key is null)return;
+            using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true)
+                ??throw new InvalidOperationException("Раздел автозапуска Windows недоступен.");
             if(AutoStartCheck.IsChecked==true)
             {
                 string? executablePath=Environment.ProcessPath;
@@ -1401,7 +1401,14 @@ public partial class MainWindow : Window
             }
             else key.DeleteValue("PCMonitorLite",false);
         }
-        catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;}
+        catch(Exception ex)
+        {
+            // Keep the checkbox aligned with the actual registry state after a failed change.
+            _changing=true;
+            try { AutoStartCheck.IsChecked=IsAutoStartEnabled(); }
+            finally { _changing=false; }
+            StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;
+        }
     }
 
     private bool IsAutoStartEnabled()
