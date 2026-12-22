@@ -67,18 +67,12 @@ public sealed class TelemetrySpool
                 continue;
             }
 
-            if (sequence == long.MaxValue)
-            {
-                // A maximum sequence cannot be advanced safely. Quarantine this isolated
-                // file instead of making the entire spool unavailable at startup.
-                QuarantineFile(file);
-                continue;
-            }
-
             long length = new FileInfo(file).Length;
             _pending[sequence] = new SpoolEntry(sequence, file, length);
             _pendingBytes += length;
-            _nextSequence = Math.Max(_nextSequence, sequence + 1);
+            _nextSequence = sequence == long.MaxValue
+                ? long.MaxValue
+                : Math.Max(_nextSequence, sequence + 1);
         }
     }
 
@@ -271,6 +265,7 @@ public sealed class TelemetrySpool
             File.Delete(entry.Path);
             _pending.Remove(batch.Sequence);
             _pendingBytes = Math.Max(0, _pendingBytes - entry.Length);
+            ResetSequenceIfEmpty();
         }
     }
 
@@ -307,6 +302,13 @@ public sealed class TelemetrySpool
         _pending.Remove(entry.Sequence);
         _pendingBytes = Math.Max(0, _pendingBytes - entry.Length);
         _quarantinedBatchCount++;
+        ResetSequenceIfEmpty();
+    }
+
+    private void ResetSequenceIfEmpty()
+    {
+        if (_pending.Count == 0 && _nextSequence == long.MaxValue)
+            _nextSequence = 1;
     }
 
     private void QuarantineFile(string path)
