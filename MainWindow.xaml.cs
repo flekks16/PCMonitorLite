@@ -77,6 +77,17 @@ public partial class MainWindow : Window
             store=new SqliteTelemetryStore(databasePath);
             await store.InitializeAsync();
 
+            // Restore hardware sensor definitions before polling starts writing again.
+            // System metrics are intentionally excluded: they are emitted independently
+            // and must not be marked NotDetected by the hardware-sensor reconciliation pass.
+            var storedDefinitions=await store.ReadMetricDefinitionsAsync();
+            foreach(var definition in storedDefinitions)
+            {
+                if(Enum.TryParse<HardwareType>(definition.Component,out var hardwareType)
+                    &&Enum.IsDefined(hardwareType))
+                    _knownSensorMetrics[definition.MetricId]=definition;
+            }
+
             var writer=new TelemetryWriter(store);
             _telemetryStore=store;
             _telemetryWriter=writer;
