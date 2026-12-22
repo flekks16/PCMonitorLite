@@ -262,7 +262,7 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(1, spool.PendingBatchCount);
         Assert.InRange(spool.PendingBytes, 1, 1024 * 1024);
         Assert.Equal(1, spool.QuarantinedBatchCount);
-        Assert.Equal(1, Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt").Length);
+        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
         Assert.Equal(0, spool.StartupRecoveryFailureCount);
     }
 
