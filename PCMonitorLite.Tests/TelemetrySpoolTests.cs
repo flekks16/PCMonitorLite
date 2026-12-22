@@ -310,6 +310,35 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public async Task Writer_AssignsStableEventIdBeforeSpoolingBatch()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var store = new SwitchableTelemetryStore { FailWrites = true };
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 2,
+            maxAttempts: 1,
+            spool: spool,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
+        var write = new TelemetryWrite(
+            new TelemetryMetricDefinition("writer/event-id", "writer/event-id", "Test", "Event ID", "unit"),
+            new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available));
+
+        Assert.Equal(Guid.Empty, write.EventId);
+        Assert.True(writer.TryEnqueueBatch(new[] { write }));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 1);
+
+        var pending = await spool.ReadNextAsync();
+        Assert.NotNull(pending);
+        Assert.NotEqual(Guid.Empty, pending!.Writes[0].EventId);
+        spool.Remove(pending);
+
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Writer_ReplaysSpoolBeforeWritingNewBatchesAfterRecovery()
     {
         string directory = CreateTempDirectory();
