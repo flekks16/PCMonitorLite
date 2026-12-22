@@ -142,6 +142,9 @@
                                 <TextBlock x:Name="CpuDetails" Text="Загрузка — · Частота —" Foreground="#C5C0D0" FontSize="13" TextWrapping="Wrap"/>
                                 <ProgressBar x:Name="CpuLoadBar" Minimum="0" Maximum="100" Height="5" Margin="0,10,0,0" Background="#393543" Foreground="{StaticResource AccentBrush}"/>
                                 <Canvas x:Name="CpuMiniHistory" Height="24" Margin="0,8,0,0" ClipToBounds="True"/>
+                                <Expander Header="Дополнительные датчики" Margin="0,7,0,0" FontSize="11" Foreground="{StaticResource MutedBrush}">
+                                    <TextBlock x:Name="CpuExtraSensors" Text="Дополнительные данные недоступны" Foreground="#C5C0D0" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                </Expander>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -162,6 +165,9 @@
                                 <TextBlock x:Name="GpuDetails" Text="Загрузка — · Частота —" Foreground="#C5C0D0" FontSize="13" TextWrapping="Wrap"/>
                                 <ProgressBar x:Name="GpuLoadBar" Minimum="0" Maximum="100" Height="5" Margin="0,10,0,0" Background="#393543" Foreground="{StaticResource AccentSoftBrush}"/>
                                 <Canvas x:Name="GpuMiniHistory" Height="24" Margin="0,8,0,0" ClipToBounds="True"/>
+                                <Expander Header="Дополнительные датчики" Margin="0,7,0,0" FontSize="11" Foreground="{StaticResource MutedBrush}">
+                                    <TextBlock x:Name="GpuExtraSensors" Text="Дополнительные данные недоступны" Foreground="#C5C0D0" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                </Expander>
                             </StackPanel>
                         </Grid>
                     </Border>
