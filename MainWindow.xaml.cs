@@ -579,7 +579,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика{hardwareStatus}";
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · аппаратный опрос в фоне · F10 оверлей · значения Н/Д означают отсутствие доступного датчика{hardwareStatus}";
             }
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
