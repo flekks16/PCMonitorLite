@@ -344,6 +344,9 @@ public partial class MainWindow : Window
     private void UpdateReadings()
     {
         try {
+            // Drop retry state for devices removed from the live tree; otherwise hot-plugged
+            // hardware instances would remain strongly referenced for the application lifetime.
+            _hardwareUpdateRetryPolicy.RetainOnly(EnumerateHardware(_computer.Hardware));
             var visitor=new UpdateVisitor(_hardwareUpdateRetryPolicy,DateTimeOffset.UtcNow); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
             // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
             // Never silently substitute a per-core or unrelated load sensor.
