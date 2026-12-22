@@ -3,31 +3,48 @@ using System.Threading.Channels;
 namespace PCMonitorLite.Telemetry;
 
 /// <summary>
-/// Bounded background queue between the UI polling loop and persistent telemetry storage.
-/// The writer does not own or dispose the supplied store; dispose this writer first so
-/// accepted samples are drained, then dispose the store.
+/// Bounded background queue between UI polling and persistent telemetry storage.
+/// When the primary store is unavailable, accepted batches are durably staged in a bounded disk spool.
+/// The caller should dispose this writer before disposing the store.
 /// </summary>
 public sealed class TelemetryWriter : IAsyncDisposable
 {
     private readonly ITelemetryStore _store;
+    private readonly TelemetrySpool? _spool;
     private readonly Channel<IReadOnlyList<TelemetryWrite>> _queue;
     private readonly Task _workerTask;
     private readonly int _maxAttempts;
+    private readonly TimeSpan _recoveryRetryInterval;
+    private readonly int _maxReplayBatchesPerCycle;
     private readonly object _disposeLock = new();
     private Task? _disposeTask;
     private long _droppedSampleCount;
     private long _failedSampleCount;
+    private long _spoolFailureCount;
     private string? _lastError;
+    private DateTime _nextStoreRetryUtc = DateTime.MinValue;
     private int _disposed;
 
-    public TelemetryWriter(ITelemetryStore store, int queueCapacity = 16, int maxAttempts = 3)
+    public TelemetryWriter(
+        ITelemetryStore store,
+        int queueCapacity = 16,
+        int maxAttempts = 3,
+        TelemetrySpool? spool = null,
+        TimeSpan? recoveryRetryInterval = null,
+        int maxReplayBatchesPerCycle = 8)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentOutOfRangeException.ThrowIfLessThan(queueCapacity, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxReplayBatchesPerCycle, 1);
 
         _store = store;
+        _spool = spool;
         _maxAttempts = maxAttempts;
+        _recoveryRetryInterval = recoveryRetryInterval ?? TimeSpan.FromSeconds(30);
+        if (_recoveryRetryInterval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(recoveryRetryInterval));
+        _maxReplayBatchesPerCycle = maxReplayBatchesPerCycle;
         _queue = Channel.CreateBounded<IReadOnlyList<TelemetryWrite>>(
             new BoundedChannelOptions(queueCapacity)
             {
@@ -40,35 +57,28 @@ public sealed class TelemetryWriter : IAsyncDisposable
         _workerTask = Task.Run(ProcessQueueAsync);
     }
 
-    /// <summary>
-    /// Number of samples rejected because the bounded queue was full.
-    /// The caller should surface this counter in diagnostics/status UI.
-    /// </summary>
     public long DroppedSampleCount => Interlocked.Read(ref _droppedSampleCount);
-
-    /// <summary>
-    /// Number of samples that could not be persisted after all retry attempts.
-    /// </summary>
     public long FailedSampleCount => Interlocked.Read(ref _failedSampleCount);
-
-    /// <summary>
-    /// Most recent queue or persistence error. A successful write does not clear it.
-    /// </summary>
+    public long SpoolFailureCount => Interlocked.Read(ref _spoolFailureCount);
+    public int SpoolPendingBatchCount => _spool?.PendingBatchCount ?? 0;
+    public long SpoolPendingBytes => _spool?.PendingBytes ?? 0;
     public string? LastError => Volatile.Read(ref _lastError);
 
     /// <summary>
-    /// Copies and queues a complete polling snapshot without waiting for database I/O.
-    /// Returns false if the bounded queue is full; rejected samples are counted.
+    /// Copies and queues a complete polling snapshot without waiting for database or disk I/O.
+    /// Each sample receives a stable event ID so replay after a crash cannot duplicate SQLite rows.
     /// </summary>
     public bool TryEnqueueBatch(IReadOnlyCollection<TelemetryWrite> batch)
     {
         ArgumentNullException.ThrowIfNull(batch);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-
         if (batch.Count == 0)
             return true;
 
-        var snapshot = batch.ToArray();
+        var snapshot = batch
+            .Select(item => item.EventId == Guid.Empty ? item with { EventId = Guid.NewGuid() } : item)
+            .ToArray();
+
         if (_queue.Writer.TryWrite(snapshot))
             return true;
 
@@ -81,33 +91,101 @@ public sealed class TelemetryWriter : IAsyncDisposable
     private async Task ProcessQueueAsync()
     {
         await foreach (var batch in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
-        {
-            var persisted = false;
+            await ProcessBatchAsync(batch).ConfigureAwait(false);
+    }
 
-            for (var attempt = 1; attempt <= _maxAttempts; attempt++)
+    private async Task ProcessBatchAsync(IReadOnlyList<TelemetryWrite> batch)
+    {
+        if (_spool is not null && _spool.PendingBatchCount > 0)
+        {
+            if (DateTime.UtcNow < _nextStoreRetryUtc)
             {
-                try
-                {
-                    await _store.SaveBatchAsync(batch).ConfigureAwait(false);
-                    persisted = true;
-                    break;
-                }
-                catch (Exception ex) when (attempt < _maxAttempts)
-                {
-                    Volatile.Write(ref _lastError,
-                        $"Telemetry write attempt {attempt} failed: {ex.Message}");
-                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt)).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    Volatile.Write(ref _lastError,
-                        $"Telemetry batch failed after {_maxAttempts} attempts: {ex.Message}");
-                }
+                PersistToSpool(batch);
+                return;
             }
 
-            if (!persisted)
-                Interlocked.Add(ref _failedSampleCount, batch.Count);
+            bool backlogCleared = await ReplayPendingBatchesAsync().ConfigureAwait(false);
+            if (!backlogCleared)
+            {
+                PersistToSpool(batch);
+                return;
+            }
         }
+
+        if (await TrySaveWithRetriesAsync(batch).ConfigureAwait(false))
+            return;
+
+        if (_spool is not null)
+        {
+            _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
+            PersistToSpool(batch);
+            return;
+        }
+
+        Interlocked.Add(ref _failedSampleCount, batch.Count);
+    }
+
+    private async Task<bool> TrySaveWithRetriesAsync(IReadOnlyCollection<TelemetryWrite> batch)
+    {
+        for (var attempt = 1; attempt <= _maxAttempts; attempt++)
+        {
+            try
+            {
+                await _store.SaveBatchAsync(batch).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref _lastError,
+                    $"Telemetry write attempt {attempt} failed: {ex.Message}");
+                if (attempt < _maxAttempts)
+                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt)).ConfigureAwait(false);
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<bool> ReplayPendingBatchesAsync()
+    {
+        if (_spool is null)
+            return true;
+
+        int replayed = 0;
+        while (_spool.PendingBatchCount > 0 && replayed < _maxReplayBatchesPerCycle)
+        {
+            TelemetrySpoolBatch? pending;
+            try
+            {
+                pending = await _spool.ReadNextAsync().ConfigureAwait(false);
+                if (pending is null)
+                    return true;
+
+                await _store.SaveBatchAsync(pending.Writes).ConfigureAwait(false);
+                _spool.Remove(pending);
+                replayed++;
+            }
+            catch (Exception ex)
+            {
+                _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
+                Volatile.Write(ref _lastError,
+                    $"Telemetry spool replay failed; { _spool.PendingBatchCount } batches remain: {ex.Message}");
+                return false;
+            }
+        }
+
+        return _spool.PendingBatchCount == 0;
+    }
+
+    private void PersistToSpool(IReadOnlyCollection<TelemetryWrite> batch)
+    {
+        if (_spool is not null && _spool.TryEnqueue(batch, out string? error))
+            return;
+
+        Interlocked.Add(ref _failedSampleCount, batch.Count);
+        Interlocked.Increment(ref _spoolFailureCount);
+        Volatile.Write(ref _lastError,
+            error ?? "Telemetry spool is unavailable; the current batch could not be preserved.");
     }
 
     public ValueTask DisposeAsync()
