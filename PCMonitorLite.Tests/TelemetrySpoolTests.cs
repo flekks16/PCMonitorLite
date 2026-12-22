@@ -96,6 +96,37 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(1, spool.PendingBatchCount);
     }
 
+
+    [Fact]
+    public async Task Writer_QuarantinesCorruptBatchAndReplaysFollowingBatches()
+    {
+        string directory = CreateTempDirectory();
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "00000000000000000001.pending"),
+            "{ invalid JSON");
+
+        var spool = new TelemetrySpool(directory);
+        Assert.True(spool.TryEnqueue(CreateBatch("valid-pending"), out var spoolError), spoolError);
+
+        var store = new SwitchableTelemetryStore();
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("new-live-batch")));
+        await WaitUntilAsync(() => store.SavedMetricIds.Count == 2);
+        await writer.DisposeAsync();
+
+        Assert.Equal(new[] { "valid-pending", "new-live-batch" }, store.SavedMetricIds);
+        Assert.Equal(1, writer.SpoolQuarantinedBatchCount);
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        await store.DisposeAsync();
+    }
+
     [Fact]
     public async Task Writer_ReplaysSpoolBeforeWritingNewBatchesAfterRecovery()
     {
