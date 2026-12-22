@@ -239,6 +239,69 @@ public sealed class SqliteTelemetryStoreTests
     }
 
     [Fact]
+    public async Task SaveBatch_OutOfOrderSample_DoesNotRegressLatestStateInMemory()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "sensor/out-of-order-memory", "sensor/out-of-order-memory", "Test", "Out of order sensor", "unit");
+        var start = DateTimeOffset.UtcNow;
+
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(120), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), 42, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(240), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await store.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(241));
+
+        Assert.Equal(3, samples.Count);
+        Assert.Equal(
+            new[] { 60L, 120L, 240L },
+            samples.Select(sample => (long)(sample.TimestampUtc - start).TotalSeconds));
+    }
+
+    [Fact]
+    public async Task SaveBatch_AfterReopen_OutOfOrderSampleDoesNotRegressLatestState()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        var metric = new TelemetryMetricDefinition(
+            "sensor/out-of-order-reopen", "sensor/out-of-order-reopen", "Test", "Out of order reopened sensor", "unit");
+        var start = DateTimeOffset.UtcNow;
+
+        await using (var firstStore = new SqliteTelemetryStore(databasePath))
+        {
+            await firstStore.InitializeAsync();
+            await firstStore.SaveBatchAsync(new[]
+            {
+                new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(120), null, TelemetryValueStatus.NotDetected)),
+                new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(60), 42, TelemetryValueStatus.Available))
+            });
+        }
+
+        await using var reopenedStore = new SqliteTelemetryStore(databasePath);
+        await reopenedStore.InitializeAsync();
+        await reopenedStore.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(180), null, TelemetryValueStatus.NotDetected)),
+            new TelemetryWrite(metric, new TelemetrySample(start.AddSeconds(240), null, TelemetryValueStatus.NotDetected))
+        });
+
+        var samples = await reopenedStore.ReadSamplesAsync(metric.MetricId, start, start.AddSeconds(241));
+
+        Assert.Equal(3, samples.Count);
+        Assert.Equal(
+            new[] { 60L, 120L, 240L },
+            samples.Select(sample => (long)(sample.TimestampUtc - start).TotalSeconds));
+    }
+
+    [Fact]
     public async Task SaveBatch_RolledBackTransaction_DoesNotAdvanceUnavailableHeartbeat()
     {
         string directory = CreateTempDirectory();
