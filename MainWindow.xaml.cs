@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
-    private readonly Queue<(DateTime Time,double Cpu,double Gpu)> _history = new();
+    private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent; private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue; private bool _netPrimed, _pingPending;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
@@ -86,7 +86,7 @@ public partial class MainWindow : Window
             var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
-            _history.Enqueue((DateTime.Now,cpuL??0,gpuL??0)); while(_history.Count>900) _history.Dequeue(); DrawHistory();
+            _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),$"{used:0.0}G",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true && _overlay?.IsVisible==true && !IsGameRunning()) _overlay.Hide();
             if(GameOnlyCheck.IsChecked==true && _overlay is not null && !_overlay.IsVisible && IsGameRunning()) _overlay.Show();
@@ -117,8 +117,64 @@ public partial class MainWindow : Window
         ring.Data=geometry;
     }
 
-    private void DrawHistory() { HistoryCanvas.Children.Clear(); var data=_history.ToArray(); if(data.Length<2||HistoryCanvas.ActualWidth<10)return; double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight; AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue); AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen); HistoryCaption.Text=$"CPU / GPU · {data.Length}s"; }
-    private void AddLine(double[] vals,double w,double h,Brush brush) { var pts=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9}; int start=Math.Max(0,vals.Length-900); for(int i=start;i<vals.Length;i++){double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;double y=h-Math.Clamp(vals[i],0,100)/100*h;pts.Points.Add(new Point(x,y));} HistoryCanvas.Children.Add(pts); }
+    private void DrawHistory()
+    {
+        HistoryCanvas.Children.Clear();
+        var data=_history.ToArray();
+        if(data.Length<2||HistoryCanvas.ActualWidth<10)return;
+        double w=HistoryCanvas.ActualWidth,h=HistoryCanvas.ActualHeight;
+        AddLine(data.Select(x=>x.Cpu).ToArray(),w,h,Brushes.DeepSkyBlue);
+        AddLine(data.Select(x=>x.Gpu).ToArray(),w,h,Brushes.MediumSpringGreen);
+        HistoryCaption.Text=$"CPU / GPU · {data.Length}s";
+    }
+
+    private void AddLine(double?[] vals,double w,double h,Brush brush)
+    {
+        Polyline? segment=null;
+        int start=Math.Max(0,vals.Length-900);
+        for(int i=start;i<vals.Length;i++)
+        {
+            if(!vals[i].HasValue || double.IsNaN(vals[i]!.Value) || double.IsInfinity(vals[i]!.Value))
+            {
+                segment=null;
+                continue;
+            }
+            segment??=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};
+            double x=(i-start)/(double)Math.Max(1,vals.Length-start-1)*w;
+            double y=h-Math.Clamp(vals[i]!.Value,0,100)/100*h;
+            segment.Points.Add(new Point(x,y));
+            if(!HistoryCanvas.Children.Contains(segment)) HistoryCanvas.Children.Add(segment);
+        }
+    }
+
+    private void DrawMiniHistories()
+    {
+        DrawMiniHistory(CpuMiniHistory,_history.Select(x=>x.CpuTemp).ToArray(),Brushes.MediumPurple);
+        DrawMiniHistory(GpuMiniHistory,_history.Select(x=>x.GpuTemp).ToArray(),Brushes.MediumPurple);
+    }
+
+    private static void DrawMiniHistory(Canvas canvas,double?[] values,Brush brush)
+    {
+        canvas.Children.Clear();
+        if(values.Length<2 || canvas.ActualWidth<10 || canvas.ActualHeight<4)return;
+        int start=Math.Max(0,values.Length-120);
+        double width=canvas.ActualWidth,height=canvas.ActualHeight;
+        Polyline? segment=null;
+        for(int i=start;i<values.Length;i++)
+        {
+            var value=values[i];
+            if(!value.HasValue || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+            {
+                segment=null;
+                continue;
+            }
+            segment??=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.85};
+            double x=(i-start)/(double)Math.Max(1,values.Length-start-1)*width;
+            double y=height-Math.Clamp(value.Value,0,100)/100d*height;
+            segment.Points.Add(new Point(x,y));
+            if(!canvas.Children.Contains(segment))canvas.Children.Add(segment);
+        }
+    }
     private bool IsGameRunning() { string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"}; try{return Process.GetProcesses().Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}catch{return false;} }
     private void AutoStart_Changed(object s,RoutedEventArgs e) { if(_changing)return; try { using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true); if(key is null)return; if(AutoStartCheck.IsChecked==true) key.SetValue("PCMonitorLite",$"\"{Environment.ProcessPath}\""); else key.DeleteValue("PCMonitorLite",false); } catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;} }
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
