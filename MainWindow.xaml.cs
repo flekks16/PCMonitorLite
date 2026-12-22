@@ -839,14 +839,22 @@ public partial class MainWindow : Window
         Brush brush)
     {
         Polyline? segment=null;
+        DateTimeOffset? previousTimestamp=null;
         double totalMilliseconds=Math.Max(1,(toUtc-fromUtc).TotalMilliseconds);
         foreach(var sample in samples)
         {
             if(!sample.Value.HasValue||!double.IsFinite(sample.Value.Value))
             {
                 segment=null;
+                previousTimestamp=sample.TimestampUtc;
                 continue;
             }
+            // Polling runs once per second. A larger gap can mean dropped batches or a paused poll;
+            // do not draw a continuous line that implies measurements existed in between.
+            if(previousTimestamp.HasValue
+                &&sample.TimestampUtc-previousTimestamp.Value>TimeSpan.FromMilliseconds(2500))
+                segment=null;
+            previousTimestamp=sample.TimestampUtc;
             if(segment is null)
             {
                 segment=new Polyline{Stroke=brush,StrokeThickness=1.6,Opacity=.9};
