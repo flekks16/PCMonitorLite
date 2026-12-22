@@ -584,7 +584,6 @@ public partial class MainWindow : Window
                 while(_history.Count>900)_history.Dequeue();
                 DrawMiniHistories();
             }
-            _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
                 bool gameRunning=_gameRunning;
@@ -612,6 +611,10 @@ public partial class MainWindow : Window
                 // A manual hide only suppresses automatic display while Game Only is enabled.
                 _overlayManuallyHidden=false;
             }
+            // A hidden overlay does not need UI updates. Automatic display above is resolved
+            // first, so a newly shown overlay receives current values in this same UI cycle.
+            if(_overlay?.IsVisible==true)
+                _overlay.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             int failedHardwareCount=hardwareSnapshot?.FailedHardwareCount??0;
             string hardwareStatus=failedHardwareCount>0
                 ?$" · ошибки опроса датчиков: {failedHardwareCount}"
