@@ -19,6 +19,10 @@ namespace PCMonitorLite;
 public partial class MainWindow : Window
 {
     private const int HotkeyId = 0x50434D; private const uint ModNoRepeat = 0x4000; private const uint VkF10 = 0x79; private const int WmHotkey = 0x0312;
+    private static readonly HashSet<string> GameProcessNames=new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"
+    };
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
@@ -809,7 +813,63 @@ public partial class MainWindow : Window
             segment.Points.Add(new Point(px,py));
         }
     }
-    private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
+    private void UpdateProcesses()
+    {
+        Process[]? processes=null;
+        try
+        {
+            var now=DateTime.UtcNow;
+            double elapsedSeconds=Math.Max((now-_lastProc).TotalSeconds,.1);
+            processes=Process.GetProcesses();
+            var currentCpuTimes=new Dictionary<int,TimeSpan>();
+            var activeProcesses=new List<ProcRow>();
+
+            foreach(var process in processes)
+            {
+                try
+                {
+                    int processId=process.Id;
+                    TimeSpan totalCpuTime=process.TotalProcessorTime;
+                    double cpuPercent=0;
+                    if(_procCpu.TryGetValue(processId,out var previousCpuTime))
+                        cpuPercent=(totalCpuTime-previousCpuTime).TotalMilliseconds
+                            /elapsedSeconds/Environment.ProcessorCount;
+
+                    currentCpuTimes[processId]=totalCpuTime;
+                    if(double.IsFinite(cpuPercent)&&cpuPercent>0.15)
+                        activeProcesses.Add(new ProcRow(process.ProcessName,cpuPercent));
+                }
+                catch
+                {
+                    // Processes can exit or become inaccessible while the snapshot is being read.
+                }
+            }
+
+            _procCpu.Clear();
+            foreach(var entry in currentCpuTimes)
+                _procCpu[entry.Key]=entry.Value;
+            _lastProc=now;
+            ProcessList.ItemsSource=activeProcesses
+                .OrderByDescending(process=>process.CpuPercent)
+                .Take(6)
+                .ToList();
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Process monitor update failed: "+ex);
+        }
+        finally
+        {
+            if(processes is not null)
+            {
+                foreach(var process in processes)
+                {
+                    try { process.Dispose(); }
+                    catch(Exception ex) { Debug.WriteLine("Process handle cleanup failed: "+ex); }
+                }
+            }
+        }
+    }
     private static string FormatExtraSensors(List<(HardwareType Type,ISensor Sensor)> sensors,params HardwareType[] hardwareTypes)
     {
         var items=sensors
@@ -999,7 +1059,6 @@ public partial class MainWindow : Window
     }
     private bool IsGameRunning()
     {
-        string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"};
         Process[] processes;
         try { processes=Process.GetProcesses(); }
         catch { return false; }
@@ -1010,7 +1069,7 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    if(names.Contains(process.ProcessName,StringComparer.OrdinalIgnoreCase))
+                    if(GameProcessNames.Contains(process.ProcessName))
                         return true;
                 }
                 catch { }
@@ -1139,7 +1198,10 @@ public partial class MainWindow : Window
         _allowClose=true;
         Close();
     }
-    private sealed record ProcRow(string Name,string Cpu);
+    private sealed record ProcRow(string Name,double CpuPercent)
+    {
+        public string Cpu=>$"CPU {CpuPercent:0.0}%";
+    }
     private sealed record NetworkAdapterOption(string Id,string Name);
     private sealed record PingResult(string DisplayText,double? RoundtripTimeMs,TelemetryValueStatus Status);
 }
