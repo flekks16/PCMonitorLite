@@ -19,7 +19,7 @@ License text: [LICENSES/MPL-2.0.txt](LICENSES/MPL-2.0.txt).
 The following bundled dependencies are distributed under Apache-2.0:
 
 - `HidSharp` 2.6.4 — Copyright 2010–2013, 2017 James F. Bellinger.
-- `SQLitePCLRaw` bundle/core packages (bundle 2.1.11; core 2.1.14).
+- `SQLitePCLRaw` `bundle_e_sqlite3`, provider, and core packages 2.1.14.
 
 License text: [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt).
 
