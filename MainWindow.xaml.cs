@@ -520,8 +520,8 @@ public partial class MainWindow : Window
                 double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec/1024d:null;
                 double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec/1024d:null;
                 _currentNetworkDownKiBps=down; _currentNetworkUpKiBps=up;
-                NetDown.Text=down.HasValue?$"↓ {down.Value:0.0} KB/s":"↓ —";
-                NetUp.Text=up.HasValue?$"↑ {up.Value:0.0} KB/s":"↑ —";
+                NetDown.Text=down.HasValue?$"↓ {down.Value:0.0} KiB/s":"↓ —";
+                NetUp.Text=up.HasValue?$"↑ {up.Value:0.0} KiB/s":"↑ —";
                 _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true;
                 _networkHistory.Enqueue((down,up));
             }
