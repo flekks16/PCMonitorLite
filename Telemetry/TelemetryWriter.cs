@@ -112,6 +112,12 @@ public sealed class TelemetryWriter : IAsyncDisposable
             {
                 await ProcessBatchAsync(batch).ConfigureAwait(false);
             }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref _lastError, "Telemetry worker encountered an unexpected error: " + ex.Message);
+                if (Volatile.Read(ref _emergencyShutdown) == 0)
+                    PersistToSpool(batch);
+            }
             finally
             {
                 lock (_stateLock)
