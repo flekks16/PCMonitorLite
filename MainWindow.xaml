@@ -239,8 +239,9 @@
                     <Border Style="{StaticResource Card}" Grid.Column="1" Margin="6">
                         <StackPanel>
                             <TextBlock Text="ВЕНТИЛЯТОРЫ И ПИТАНИЕ" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock x:Name="FanInfo" Text="Обороты: поиск датчиков" Margin="0,10,0,4" Foreground="#D5D0DF" TextWrapping="Wrap"/>
-                            <Canvas x:Name="FanMiniHistory" Height="26" Margin="0,4,0,7" ClipToBounds="True"/>
+                            <StackPanel x:Name="FanChannelsPanel" Margin="0,8,0,4">
+                                <TextBlock Text="Ожидание данных вентиляторов…" Foreground="#D5D0DF" TextWrapping="Wrap"/>
+                            </StackPanel>
                             <TextBlock x:Name="FanAvailability" Text="Доступность датчиков не проверена" Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap"/>
                             <TextBlock x:Name="PowerInfo" Text="Мощность CPU/GPU: Н/Д" Margin="0,8,0,0" Foreground="#D5D0DF" TextWrapping="Wrap"/>
                             <TextBlock x:Name="ThrottleInfo" Text="Троттлинг: нет данных" Margin="0,8,0,0" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
