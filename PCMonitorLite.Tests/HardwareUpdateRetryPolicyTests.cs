@@ -6,6 +6,43 @@ namespace PCMonitorLite.Tests;
 public sealed class HardwareUpdateRetryPolicyTests
 {
     [Fact]
+    public void RetainOnly_RemovesRetryStateForDetachedHardwareInstances()
+    {
+        var policy = new HardwareUpdateRetryPolicy<object>();
+        object attached = new();
+        object detached = new();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        policy.RecordFailure(attached, now);
+        policy.RecordFailure(detached, now);
+
+        policy.RetainOnly(new[] { attached });
+
+        Assert.Equal(1, policy.GetConsecutiveFailures(attached));
+        Assert.Equal(0, policy.GetConsecutiveFailures(detached));
+        Assert.True(policy.ShouldAttempt(detached, now));
+    }
+
+    [Fact]
+    public void RetainOnly_UsesReferenceIdentity()
+    {
+        var policy = new HardwareUpdateRetryPolicy<EqualHardware>();
+        var first = new EqualHardware();
+        var second = new EqualHardware();
+
+        policy.RecordFailure(first, DateTimeOffset.UtcNow);
+        policy.RetainOnly(new[] { second });
+
+        Assert.Equal(0, policy.GetConsecutiveFailures(first));
+    }
+
+    private sealed class EqualHardware
+    {
+        public override bool Equals(object? obj) => obj is EqualHardware;
+        public override int GetHashCode() => 1;
+    }
+
+    [Fact]
     public void RetryDelay_UsesBoundedExponentialBackoff()
     {
         Assert.Equal(TimeSpan.FromSeconds(1), HardwareUpdateRetryPolicy<object>.CalculateDelay(1));
