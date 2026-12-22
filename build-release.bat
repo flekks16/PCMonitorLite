@@ -2,6 +2,13 @@
 setlocal
 where dotnet >nul 2>nul
 if errorlevel 1 (
+  echo .NET SDK not found.
+  echo Install .NET 10 SDK from https://dotnet.microsoft.com/download/dotnet/10.0 and run this file again.
+  pause
+  exit /b 1
+)
+dotnet --list-sdks | findstr /R "^10\.0\." >nul
+if errorlevel 1 (
   echo .NET 10 SDK not found.
   echo Install .NET 10 SDK from https://dotnet.microsoft.com/download/dotnet/10.0 and run this file again.
   pause
