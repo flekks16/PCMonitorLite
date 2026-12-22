@@ -225,6 +225,7 @@ public partial class MainWindow : Window
     private async Task RetryTelemetryInitializationAsync()
     {
         if(_shutdownStarted||_telemetryRecoveryRunning||(_telemetryStoreReady&&_telemetrySpool is not null))return;
+        bool storeWasReady=_telemetryStoreReady;
         _telemetryRecoveryRunning=true;
         _telemetryRetryTimer.Stop();
         try
@@ -247,6 +248,14 @@ public partial class MainWindow : Window
                 {
                     Debug.WriteLine("Telemetry disk spool recovery attempt failed: "+spoolError);
                 }
+            }
+
+            if(storeWasReady)
+            {
+                StatusText.Text=_telemetrySpool is null
+                    ?"SQLite работает · резервный буфер пока недоступен."
+                    :"SQLite работает · резервный буфер подключён.";
+                return;
             }
 
             if(!_telemetryStoreReady)
