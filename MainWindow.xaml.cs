@@ -72,7 +72,9 @@ public partial class MainWindow : Window
     }
     private async void Window_Loaded(object sender,RoutedEventArgs e)
     {
-        AutoStartCheck.IsChecked=IsAutoStartEnabled();
+        _changing=true;
+        try { AutoStartCheck.IsChecked=IsAutoStartEnabled(); }
+        finally { _changing=false; }
         UpdateSecondaryCardColumns();
         LoadNetworkAdapterPreference();
 
