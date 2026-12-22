@@ -916,10 +916,7 @@ public partial class MainWindow : Window
     {
         var matches=sensors.Where(x=>x.Type==hardwareType&&x.Sensor.SensorType==sensorType&&x.Sensor.Value.HasValue).ToList();
         if(preferredName is not null)
-        {
-            var preferred=matches.FirstOrDefault(x=>x.Sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase)).Sensor;
-            if(preferred is not null)return preferred;
-        }
+            return matches.FirstOrDefault(x=>x.Sensor.Name.Equals(preferredName,StringComparison.OrdinalIgnoreCase)).Sensor;
         return matches.FirstOrDefault().Sensor;
     }
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
