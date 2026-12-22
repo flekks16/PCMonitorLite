@@ -105,7 +105,20 @@ internal sealed class HardwareMonitorService
                         Debug.WriteLine(
                             "Motherboard sensor initialization failed; continuing without motherboard sensors. "
                             +motherboardInitializationError);
-                        _computer.IsMotherboardEnabled=false;
+
+                        // Disabling the optional category is itself a library operation and may
+                        // also fail on a partially initialized controller. That secondary failure
+                        // must not restart the otherwise healthy core monitoring session.
+                        try
+                        {
+                            _computer.IsMotherboardEnabled=false;
+                        }
+                        catch(Exception motherboardDisableError)
+                        {
+                            Debug.WriteLine(
+                                "Could not explicitly disable the failed motherboard sensor category; "
+                                +"continuing with core hardware monitoring. "+motherboardDisableError);
+                        }
                     }
                 }
 
