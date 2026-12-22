@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     private bool _netPrimed, _pingPending, _networkAdapterInitialized, _networkUpdatePending;
     private Task? _networkPingTask, _networkUpdateTask;
     private int _networkSelectionVersion;
+    private bool _processUpdatePending, _gameRunning;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -507,7 +508,7 @@ public partial class MainWindow : Window
             _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
-                bool gameRunning=IsGameRunning();
+                bool gameRunning=_gameRunning;
                 if(gameRunning && _overlay?.IsVisible!=true)
                 {
                     var overlay=EnsureOverlay();
@@ -1029,43 +1030,25 @@ public partial class MainWindow : Window
             segment.Points.Add(new Point(px,py));
         }
     }
-    private void UpdateProcesses()
+    private async void UpdateProcesses()
     {
-        Process[]? processes=null;
+        if(_shutdownStarted||_processUpdatePending)return;
+        _processUpdatePending=true;
         try
         {
-            var now=DateTime.UtcNow;
-            double elapsedSeconds=Math.Max((now-_lastProc).TotalSeconds,.1);
-            processes=Process.GetProcesses();
-            var currentCpuTimes=new Dictionary<int,TimeSpan>();
-            var activeProcesses=new List<ProcRow>();
+            // Process enumeration and per-process CPU queries can block; keep them off the WPF dispatcher.
+            var previousCpuTimes=new Dictionary<int,TimeSpan>(_procCpu);
+            DateTime previousObservedAt=_lastProc;
+            ProcessSnapshot snapshot=await Task.Run(
+                ()=>CollectProcessSnapshot(previousCpuTimes,previousObservedAt));
 
-            foreach(var process in processes)
-            {
-                try
-                {
-                    int processId=process.Id;
-                    TimeSpan totalCpuTime=process.TotalProcessorTime;
-                    double cpuPercent=0;
-                    if(_procCpu.TryGetValue(processId,out var previousCpuTime))
-                        cpuPercent=(totalCpuTime-previousCpuTime).TotalMilliseconds
-                            /elapsedSeconds/Environment.ProcessorCount;
-
-                    currentCpuTimes[processId]=totalCpuTime;
-                    if(double.IsFinite(cpuPercent)&&cpuPercent>0.15)
-                        activeProcesses.Add(new ProcRow(process.ProcessName,cpuPercent));
-                }
-                catch
-                {
-                    // Processes can exit or become inaccessible while the snapshot is being read.
-                }
-            }
-
+            if(_shutdownStarted)return;
             _procCpu.Clear();
-            foreach(var entry in currentCpuTimes)
+            foreach(var entry in snapshot.CpuTimes)
                 _procCpu[entry.Key]=entry.Value;
-            _lastProc=now;
-            ProcessList.ItemsSource=activeProcesses
+            _lastProc=snapshot.ObservedAt;
+            _gameRunning=snapshot.GameRunning;
+            ProcessList.ItemsSource=snapshot.ActiveProcesses
                 .OrderByDescending(process=>process.CpuPercent)
                 .Take(6)
                 .ToList();
@@ -1073,6 +1056,53 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             Debug.WriteLine("Process monitor update failed: "+ex);
+        }
+        finally
+        {
+            _processUpdatePending=false;
+        }
+    }
+
+    private static ProcessSnapshot CollectProcessSnapshot(
+        IReadOnlyDictionary<int,TimeSpan> previousCpuTimes,
+        DateTime previousObservedAt)
+    {
+        DateTime now=DateTime.UtcNow;
+        double elapsedSeconds=Math.Max((now-previousObservedAt).TotalSeconds,.1);
+        Process[]? processes=null;
+        try
+        {
+            processes=Process.GetProcesses();
+            var currentCpuTimes=new Dictionary<int,TimeSpan>();
+            var activeProcesses=new List<ProcRow>();
+            bool gameRunning=false;
+
+            foreach(var process in processes)
+            {
+                try
+                {
+                    int processId=process.Id;
+                    string processName=process.ProcessName;
+                    if(GameProcessNames.Contains(processName))
+                        gameRunning=true;
+
+                    TimeSpan totalCpuTime=process.TotalProcessorTime;
+                    double cpuPercent=0;
+                    if(previousCpuTimes.TryGetValue(processId,out var previousCpuTime))
+                        cpuPercent=(totalCpuTime-previousCpuTime).TotalMilliseconds
+                            /elapsedSeconds/Environment.ProcessorCount;
+
+                    currentCpuTimes[processId]=totalCpuTime;
+                    if(double.IsFinite(cpuPercent)&&cpuPercent>0.15)
+                        activeProcesses.Add(new ProcRow(processName,cpuPercent));
+                }
+                catch
+                {
+                    // Processes can exit or become inaccessible while the snapshot is being read.
+                }
+            }
+
+            return new ProcessSnapshot(now,currentCpuTimes,activeProcesses,gameRunning);
         }
         finally
         {
@@ -1275,31 +1305,6 @@ public partial class MainWindow : Window
             double x=i/(double)Math.Max(1,values.Length-1)*width;
             double y=height-Math.Clamp(value.Value,0,100)/100d*height;
             segment.Points.Add(new Point(x,y));
-        }
-    }
-    private bool IsGameRunning()
-    {
-        Process[] processes;
-        try { processes=Process.GetProcesses(); }
-        catch { return false; }
-
-        try
-        {
-            foreach(var process in processes)
-            {
-                try
-                {
-                    if(GameProcessNames.Contains(process.ProcessName))
-                        return true;
-                }
-                catch { }
-            }
-            return false;
-        }
-        finally
-        {
-            foreach(var process in processes)
-                process.Dispose();
         }
     }
     private void AutoStart_Changed(object s,RoutedEventArgs e)
@@ -1532,6 +1537,7 @@ public partial class MainWindow : Window
         _allowClose=true;
         Close();
     }
+    private sealed record ProcessSnapshot(DateTime ObservedAt,Dictionary<int,TimeSpan> CpuTimes,List<ProcRow> ActiveProcesses,bool GameRunning);
     private sealed record ProcRow(string Name,double CpuPercent)
     {
         public string Cpu=>$"CPU {CpuPercent:0.0}%";
