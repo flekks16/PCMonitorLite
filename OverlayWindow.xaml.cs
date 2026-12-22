@@ -34,15 +34,24 @@ public partial class OverlayWindow : Window
         IntPtr handle = new WindowInteropHelper(this).Handle;
         if (handle != IntPtr.Zero)
         {
-            IntPtr extendedStyle = GetWindowLongPtr(handle, GwlExStyle);
             Marshal.SetLastPInvokeError(0);
-            SetWindowLongPtr(
-                handle,
-                GwlExStyle,
-                new IntPtr(extendedStyle.ToInt64() | WsExNoActivate));
-            int error = Marshal.GetLastPInvokeError();
-            if (error != 0)
-                System.Diagnostics.Debug.WriteLine("Could not set the overlay no-activate style: " + error);
+            IntPtr extendedStyle = GetWindowLongPtr(handle, GwlExStyle);
+            int readError = Marshal.GetLastPInvokeError();
+            if (readError != 0)
+            {
+                System.Diagnostics.Debug.WriteLine("Could not read the overlay extended window style: " + readError);
+            }
+            else
+            {
+                Marshal.SetLastPInvokeError(0);
+                SetWindowLongPtr(
+                    handle,
+                    GwlExStyle,
+                    new IntPtr(extendedStyle.ToInt64() | WsExNoActivate));
+                int writeError = Marshal.GetLastPInvokeError();
+                if (writeError != 0)
+                    System.Diagnostics.Debug.WriteLine("Could not set the overlay no-activate style: " + writeError);
+            }
         }
 
         RestorePosition();
