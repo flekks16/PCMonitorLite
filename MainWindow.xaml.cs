@@ -73,6 +73,7 @@ public partial class MainWindow : Window
     private string? _telemetryInitializationError;
     private bool _shutdownStarted, _allowClose;
     private double? _currentNetworkDownBytesPerSec, _currentNetworkUpBytesPerSec;
+    private DateTime? _currentNetworkObservedAt, _lastNetworkTelemetryObservedAt;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -674,8 +675,15 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
 
         string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_bytes_per_sec","network","Сеть · входящая скорость","B/s",_currentNetworkDownBytesPerSec);
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_bytes_per_sec","network","Сеть · исходящая скорость","B/s",_currentNetworkUpBytesPerSec);
+        DateTime? networkTelemetryTimestamp=null;
+        if(_currentNetworkObservedAt.HasValue
+            &&_currentNetworkObservedAt!=_lastNetworkTelemetryObservedAt)
+        {
+            networkTelemetryTimestamp=new DateTimeOffset(
+                DateTime.SpecifyKind(_currentNetworkObservedAt.Value,DateTimeKind.Utc));
+            AddSystemMetric(batch,networkTelemetryTimestamp.Value,$"network/{adapterSuffix}/download_bytes_per_sec","network","Сеть · входящая скорость","B/s",_currentNetworkDownBytesPerSec);
+            AddSystemMetric(batch,networkTelemetryTimestamp.Value,$"network/{adapterSuffix}/upload_bytes_per_sec","network","Сеть · исходящая скорость","B/s",_currentNetworkUpBytesPerSec);
+        }
 
         DateTimeOffset? driveTelemetryTimestamp=null;
         if(driveSnapshot is not null
@@ -704,6 +712,8 @@ public partial class MainWindow : Window
                 _lastHardwareTelemetryObservedAt=hardwareTelemetryTimestamp.Value;
             if(driveTelemetryTimestamp.HasValue&&driveSnapshot is not null)
                 _lastSystemDriveTelemetryObservedAt=driveSnapshot.ObservedAt;
+            if(networkTelemetryTimestamp.HasValue&&_currentNetworkObservedAt.HasValue)
+                _lastNetworkTelemetryObservedAt=_currentNetworkObservedAt.Value;
         }
     }
 
@@ -859,6 +869,7 @@ public partial class MainWindow : Window
             NetworkSnapshot snapshot=await Task.Run(()=>CollectNetworkSnapshot(selectedAdapterId,refreshAdapters));
             if(_shutdownStarted||selectionVersion!=_networkSelectionVersion)return;
 
+            _currentNetworkObservedAt=snapshot.ObservedAt;
             if(snapshot.AdapterOptions is not null)
                 ApplyNetworkAdapterList(snapshot.AdapterOptions);
 
@@ -903,6 +914,7 @@ public partial class MainWindow : Window
             if(!_shutdownStarted)
             {
                 _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
+                _currentNetworkObservedAt=DateTime.UtcNow;
                 _netPrimed=false;
                 NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
                 PingText.Text="Проверка сети временно недоступна";
