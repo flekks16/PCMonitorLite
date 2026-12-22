@@ -82,8 +82,33 @@ public partial class MainWindow : Window
             if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
             if(gpuL.HasValue) GpuLoadBar.Value=Math.Clamp(gpuL.Value,0,100);
             VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
-            RamUsed.Text=$"{used:0.0} / {total:0.0} GB"; RamPercent.Text=$"Использование {used/Math.Max(total,1)*100:0}%";
-            DiskTemp.Text=FmtTemp(diskT); var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed); DiskInfo.Text=drive is null?"Заполнение диска Н/Д":$"{drive.Name} · свободно {drive.AvailableFreeSpace/1073741824d:0} GB из {drive.TotalSize/1073741824d:0} GB";
+            double ramPercent=Math.Clamp(used/Math.Max(total,1)*100,0,100);
+            RamUsed.Text=$"{used:0.0} / {total:0.0} GB"; RamPercent.Text=$"Использование {ramPercent:0}% · доступно {free:0.0} GB";
+            RamUsageBar.Value=ramPercent;
+            RamExtra.Text=$"Физическая память: {total:0.0} GB{Environment.NewLine}Занято: {used:0.0} GB{Environment.NewLine}Доступно: {free:0.0} GB{Environment.NewLine}Загрузка: {ramPercent:0}%";
+            double commitTotal=mem.ullTotalPageFile/1073741824d, commitFree=mem.ullAvailPageFile/1073741824d, commitUsed=Math.Max(0,commitTotal-commitFree);
+            double commitPercent=commitTotal>0?Math.Clamp(commitUsed/commitTotal*100,0,100):0;
+            VirtualMemoryUsed.Text=$"{commitUsed:0.0} / {commitTotal:0.0} GB";
+            VirtualMemoryPercent.Text=commitTotal>0?$"Выделено {commitPercent:0}% · лимит доступен {commitFree:0.0} GB":"Commit: Н/Д";
+            VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
+            if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
+            DiskTemp.Text=FmtTemp(diskT);
+            var drive=DriveInfo.GetDrives().FirstOrDefault(d=>d.IsReady&&d.DriveType==DriveType.Fixed);
+            if(drive is null)
+            {
+                DiskInfo.Text="Логический том недоступен"; DiskUsageBar.Visibility=Visibility.Collapsed;
+                DiskExtra.Text="Не удалось получить сведения о доступном томе.";
+            }
+            else
+            {
+                double driveTotal=drive.TotalSize/1073741824d, driveFree=drive.AvailableFreeSpace/1073741824d;
+                double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
+                DiskInfo.Text=$"{drive.Name} · занято {driveUsed:0.0} / {driveTotal:0.0} GB · свободно {driveFree:0.0} GB";
+                DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
+                var wearSensor=sensors.FirstOrDefault(s=>s.Type==HardwareType.Storage&&s.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)&&s.Sensor.Value.HasValue).Sensor;
+                DiskWear.Text=wearSensor?.Value is float wear?$"Износ ресурса: {wear:0}% использовано":"Износ ресурса: датчик недоступен";
+                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} GB ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} GB{Environment.NewLine}Общий объём: {driveTotal:0.0} GB{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
+            }
             UpdateNetwork();
             var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
