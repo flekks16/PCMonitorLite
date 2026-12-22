@@ -91,4 +91,59 @@ public sealed class SafeEnumerationTests
 
         Assert.Equal(0,policy.GetConsecutiveFailures(detached));
     }
+
+    [Fact]
+    public void ForEach_ReportsIncompleteWhenEnumeratorCurrentThrows()
+    {
+        SafeEnumerationStatus status=SafeEnumeration.ForEach(
+            ()=>new ThrowingEnumeratorEnumerable(throwFromCurrent:true,throwFromDispose:false),
+            _=>{});
+
+        Assert.False(status.IsComplete);
+        Assert.IsType<InvalidOperationException>(status.Error);
+    }
+
+    [Fact]
+    public void ForEach_ReportsIncompleteWhenEnumeratorDisposeThrows()
+    {
+        var items=new List<int>();
+        SafeEnumerationStatus status=SafeEnumeration.ForEach(
+            ()=>new ThrowingEnumeratorEnumerable(throwFromCurrent:false,throwFromDispose:true),
+            items.Add);
+
+        Assert.False(status.IsComplete);
+        Assert.Equal(new[]{11},items);
+        Assert.IsType<InvalidOperationException>(status.Error);
+    }
+
+    private sealed class ThrowingEnumeratorEnumerable(bool throwFromCurrent,bool throwFromDispose):IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator()=>new ThrowingEnumerator(throwFromCurrent,throwFromDispose);
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
+    private sealed class ThrowingEnumerator(bool throwFromCurrent,bool throwFromDispose):IEnumerator<int>
+    {
+        private bool _yielded;
+        public int Current
+        {
+            get
+            {
+                if(throwFromCurrent)throw new InvalidOperationException("Current failed.");
+                return 11;
+            }
+        }
+        object System.Collections.IEnumerator.Current=>Current;
+        public bool MoveNext()
+        {
+            if(_yielded)return false;
+            _yielded=true;
+            return true;
+        }
+        public void Reset()=>throw new NotSupportedException();
+        public void Dispose()
+        {
+            if(throwFromDispose)throw new InvalidOperationException("Dispose failed.");
+        }
+    }
 }
