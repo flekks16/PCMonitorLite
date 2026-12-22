@@ -46,7 +46,7 @@ public partial class MainWindow : Window
     private bool _netPrimed, _pingPending, _networkAdapterInitialized, _networkUpdatePending;
     private Task? _networkPingTask, _networkUpdateTask;
     private int _networkSelectionVersion;
-    private bool _processUpdatePending, _gameRunning;
+    private bool _processUpdatePending, _gameRunning, _overlayManuallyHidden;
     private bool _systemDriveRefreshPending;
     private DateTime _lastSystemDriveRefresh=DateTime.MinValue;
     private SystemDriveSnapshot? _systemDriveSnapshot;
@@ -363,7 +363,23 @@ public partial class MainWindow : Window
     private void RefreshButton_Click(object s,RoutedEventArgs e)=>UpdateReadings();
     private void OverlayButton_Click(object s,RoutedEventArgs e)=>ToggleOverlay();
     private OverlayWindow EnsureOverlay() { if(_overlay is null) { _overlay=new OverlayWindow(); _overlay.Closed+=(_,_)=>{_overlay=null;OverlayButton.Content="Оверлей · F10";}; } return _overlay; }
-    private void ToggleOverlay() { if(_overlay?.IsVisible==true) { _overlay.Hide(); OverlayButton.Content="Оверлей · F10"; return; } var overlay=EnsureOverlay(); overlay.SetOpacity(OpacitySlider.Value/100d); overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); overlay.Show(); OverlayButton.Content="Скрыть · F10"; }
+    private void ToggleOverlay()
+    {
+        if(_overlay?.IsVisible==true)
+        {
+            _overlay.Hide();
+            _overlayManuallyHidden=true;
+            OverlayButton.Content="Оверлей · F10";
+            return;
+        }
+
+        _overlayManuallyHidden=false;
+        var overlay=EnsureOverlay();
+        overlay.SetOpacity(OpacitySlider.Value/100d);
+        overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true);
+        overlay.Show();
+        OverlayButton.Content="Скрыть · F10";
+    }
 
     private void UpdateReadings()
     {
@@ -568,18 +584,23 @@ public partial class MainWindow : Window
             if(GameOnlyCheck.IsChecked==true)
             {
                 bool gameRunning=_gameRunning;
-                if(gameRunning && _overlay?.IsVisible!=true)
+                if(!gameRunning)
+                {
+                    // A manual hide applies only to the current foreground-game session.
+                    _overlayManuallyHidden=false;
+                    if(_overlay?.IsVisible==true)
+                    {
+                        _overlay.Hide();
+                        OverlayButton.Content="Оверлей · F10";
+                    }
+                }
+                else if(!_overlayManuallyHidden && _overlay?.IsVisible!=true)
                 {
                     var overlay=EnsureOverlay();
                     overlay.SetOpacity(OpacitySlider.Value/100d);
                     overlay.SetCaptureExclusion(HideCaptureCheck.IsChecked==true);
                     overlay.Show();
                     OverlayButton.Content="Скрыть · F10";
-                }
-                else if(!gameRunning && _overlay?.IsVisible==true)
-                {
-                    _overlay.Hide();
-                    OverlayButton.Content="Оверлей · F10";
                 }
             }
             int failedHardwareCount=hardwareSnapshot?.FailedHardwareCount??0;
