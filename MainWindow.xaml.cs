@@ -284,6 +284,18 @@ public partial class MainWindow : Window
                 if(_telemetryStore is { } existingStore)
                 {
                     await existingStore.InitializeAsync(_shutdownCancellation.Token);
+                    try
+                    {
+                        int deletedSamples=await existingStore.DeleteSamplesBeforeAsync(
+                            DateTimeOffset.UtcNow.AddHours(-24), _shutdownCancellation.Token);
+                        if(deletedSamples>0)
+                            Debug.WriteLine($"Telemetry retention removed {deletedSamples} old samples after database recovery.");
+                    }
+                    catch(Exception retentionError)
+                    {
+                        // Retention failure must not prevent a recovered database from resuming collection.
+                        Debug.WriteLine("Telemetry retention cleanup after database recovery failed: "+retentionError);
+                    }
                     await RestoreTelemetryMetricDefinitionsAsync(existingStore, _shutdownCancellation.Token);
                     _telemetryStoreReady=true;
                     _telemetryInitializationError=null;
