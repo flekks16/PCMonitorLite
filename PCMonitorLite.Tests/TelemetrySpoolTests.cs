@@ -70,6 +70,42 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public async Task Spool_ContinuesPastCorruptBatchWhenQuarantineIsUnavailable()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        Assert.True(spool.TryEnqueue(CreateBatch("corrupt"), out var firstError), firstError);
+        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "00000000000000000001.pending"),
+            "{ invalid JSON");
+
+        string quarantineDirectory = spool.QuarantineDirectory;
+        Directory.Delete(quarantineDirectory);
+        await File.WriteAllTextAsync(quarantineDirectory, "blocks quarantine directory");
+
+        var quarantineError = await Assert.ThrowsAsync<TelemetrySpoolQuarantineException>(
+            () => spool.ReadNextAsync());
+        Assert.Equal(1, quarantineError.Sequence);
+        Assert.Equal(2, spool.PendingBatchCount);
+        Assert.Equal(0, spool.QuarantinedBatchCount);
+
+        var later = await spool.ReadNextAsync();
+        Assert.NotNull(later);
+        Assert.Equal("later-valid", later!.Writes[0].Metric.MetricId);
+        spool.Remove(later);
+
+        File.Delete(quarantineDirectory);
+        Directory.CreateDirectory(quarantineDirectory);
+
+        Assert.Null(await spool.ReadNextAsync());
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Single(Directory.GetFiles(quarantineDirectory, "*.corrupt"));
+    }
+
+    [Fact]
     public async Task Spool_QuarantinesEmptyOrIncompleteBatch()
     {
         string directory = CreateTempDirectory();
@@ -145,6 +181,50 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(1, writer.SpoolQuarantinedBatchCount);
         Assert.Equal(0, spool.PendingBatchCount);
         Assert.Equal(1, spool.QuarantinedBatchCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Writer_ContinuesReplayWhenQuarantineIsUnavailableAndRecoversLater()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        Assert.True(spool.TryEnqueue(CreateBatch("corrupt"), out var firstError), firstError);
+        Assert.True(spool.TryEnqueue(CreateBatch("later-valid"), out var secondError), secondError);
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "00000000000000000001.pending"),
+            "{ invalid JSON");
+
+        string quarantineDirectory = spool.QuarantineDirectory;
+        Directory.Delete(quarantineDirectory);
+        await File.WriteAllTextAsync(quarantineDirectory, "blocks quarantine directory");
+
+        var store = new SwitchableTelemetryStore();
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10),
+            maxReplayBatchesPerCycle: 2);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("new-live-batch")));
+        await WaitUntilAsync(() => store.SavedMetricIds.Contains("later-valid"));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 2);
+        Assert.Contains("could not be quarantined", writer.LastError, StringComparison.OrdinalIgnoreCase);
+
+        File.Delete(quarantineDirectory);
+        Directory.CreateDirectory(quarantineDirectory);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("after-quarantine-recovery")));
+        await WaitUntilAsync(() => store.SavedMetricIds.Count == 3 && spool.PendingBatchCount == 0);
+        await writer.DisposeAsync();
+
+        Assert.Equal(
+            new[] { "later-valid", "new-live-batch", "after-quarantine-recovery" },
+            store.SavedMetricIds);
+        Assert.Equal(1, writer.SpoolQuarantinedBatchCount);
+        Assert.Equal(0, writer.FailedSampleCount);
         await store.DisposeAsync();
     }
 
