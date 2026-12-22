@@ -1,0 +1,289 @@
+using Microsoft.Data.Sqlite;
+
+namespace PCMonitorLite.Telemetry;
+
+/// <summary>
+/// SQLite-backed telemetry store. Calls are serialized per instance and writes use transactions.
+/// The caller is expected to invoke writes from a background worker, not the UI dispatcher.
+/// </summary>
+public sealed class SqliteTelemetryStore : ITelemetryStore
+{
+    private readonly string _connectionString;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _initialized;
+    private bool _disposed;
+
+    public SqliteTelemetryStore(string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        var fullPath = Path.GetFullPath(databasePath);
+        var directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = true,
+            DefaultTimeout = 5
+        }.ToString();
+    }
+
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            if (_initialized)
+                return;
+
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS MetricDefinitions (
+                    MetricId TEXT NOT NULL PRIMARY KEY,
+                    MetricKey TEXT NOT NULL UNIQUE,
+                    Component TEXT NOT NULL,
+                    DisplayName TEXT NOT NULL,
+                    Unit TEXT NOT NULL,
+                    UpdatedUtcMs INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS TelemetrySamples (
+                    SampleId INTEGER PRIMARY KEY AUTOINCREMENT,
+                    MetricId TEXT NOT NULL,
+                    TimestampUtcMs INTEGER NOT NULL,
+                    Value REAL NULL,
+                    Status INTEGER NOT NULL,
+                    FOREIGN KEY (MetricId) REFERENCES MetricDefinitions(MetricId)
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Metric_Time
+                    ON TelemetrySamples (MetricId, TimestampUtcMs);
+
+                CREATE INDEX IF NOT EXISTS IX_TelemetrySamples_Time
+                    ON TelemetrySamples (TimestampUtcMs);
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            _initialized = true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task SaveBatchAsync(
+        IReadOnlyCollection<TelemetryWrite> batch,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        if (batch.Count == 0)
+            return;
+
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            using var transaction = connection.BeginTransaction();
+
+            await using var metricCommand = connection.CreateCommand();
+            metricCommand.Transaction = transaction;
+            metricCommand.CommandText = """
+                INSERT INTO MetricDefinitions
+                    (MetricId, MetricKey, Component, DisplayName, Unit, UpdatedUtcMs)
+                VALUES
+                    ($id, $key, $component, $name, $unit, $updated)
+                ON CONFLICT(MetricId) DO UPDATE SET
+                    MetricKey = excluded.MetricKey,
+                    Component = excluded.Component,
+                    DisplayName = excluded.DisplayName,
+                    Unit = excluded.Unit,
+                    UpdatedUtcMs = excluded.UpdatedUtcMs;
+                """;
+            var id = metricCommand.Parameters.Add("$id", SqliteType.Text);
+            var key = metricCommand.Parameters.Add("$key", SqliteType.Text);
+            var component = metricCommand.Parameters.Add("$component", SqliteType.Text);
+            var name = metricCommand.Parameters.Add("$name", SqliteType.Text);
+            var unit = metricCommand.Parameters.Add("$unit", SqliteType.Text);
+            var updated = metricCommand.Parameters.Add("$updated", SqliteType.Integer);
+
+            await using var sampleCommand = connection.CreateCommand();
+            sampleCommand.Transaction = transaction;
+            sampleCommand.CommandText = """
+                INSERT INTO TelemetrySamples (MetricId, TimestampUtcMs, Value, Status)
+                VALUES ($id, $timestamp, $value, $status);
+                """;
+            var sampleId = sampleCommand.Parameters.Add("$id", SqliteType.Text);
+            var timestamp = sampleCommand.Parameters.Add("$timestamp", SqliteType.Integer);
+            var value = sampleCommand.Parameters.Add("$value", SqliteType.Real);
+            var status = sampleCommand.Parameters.Add("$status", SqliteType.Integer);
+
+            foreach (var item in batch)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Validate(item);
+
+                id.Value = item.Metric.MetricId;
+                key.Value = item.Metric.MetricKey;
+                component.Value = item.Metric.Component;
+                name.Value = item.Metric.DisplayName;
+                unit.Value = item.Metric.Unit;
+                updated.Value = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                await metricCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                sampleId.Value = item.Metric.MetricId;
+                timestamp.Value = item.Sample.TimestampUtc.ToUniversalTime().ToUnixTimeMilliseconds();
+                value.Value = item.Sample.Value.HasValue ? item.Sample.Value.Value : DBNull.Value;
+                status.Value = (int)item.Sample.Status;
+                await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            transaction.Commit();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(
+        string metricId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(metricId);
+        if (toUtc < fromUtc)
+            throw new ArgumentOutOfRangeException(nameof(toUtc), "End time must not precede start time.");
+
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT TimestampUtcMs, Value, Status
+                FROM TelemetrySamples
+                WHERE MetricId = $id AND TimestampUtcMs >= $from AND TimestampUtcMs <= $to
+                ORDER BY TimestampUtcMs ASC, SampleId ASC;
+                """;
+            command.Parameters.AddWithValue("$id", metricId);
+            command.Parameters.AddWithValue("$from", fromUtc.ToUniversalTime().ToUnixTimeMilliseconds());
+            command.Parameters.AddWithValue("$to", toUtc.ToUniversalTime().ToUnixTimeMilliseconds());
+
+            var samples = new List<TelemetrySample>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var sampleTime = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0));
+                double? sampleValue = reader.IsDBNull(1) ? null : reader.GetDouble(1);
+                var sampleStatus = (TelemetryValueStatus)reader.GetInt32(2);
+                samples.Add(new TelemetrySample(sampleTime, sampleValue, sampleStatus));
+            }
+            return samples;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<int> DeleteSamplesBeforeAsync(
+        DateTimeOffset cutoffUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM TelemetrySamples WHERE TimestampUtcMs < $cutoff;";
+            command.Parameters.AddWithValue("$cutoff", cutoffUtc.ToUniversalTime().ToUnixTimeMilliseconds());
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
+    {
+        if (!_initialized)
+            await InitializeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
+    {
+        var connection = new SqliteConnection(_connectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = """
+                PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
+                PRAGMA journal_mode = WAL;
+                PRAGMA synchronous = NORMAL;
+                """;
+            await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static void Validate(TelemetryWrite item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(item.Metric);
+        ArgumentNullException.ThrowIfNull(item.Sample);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item.Metric.MetricId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item.Metric.MetricKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item.Metric.Component);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item.Metric.DisplayName);
+        ArgumentNullException.ThrowIfNull(item.Metric.Unit);
+
+        if (item.Sample.Value.HasValue && !double.IsFinite(item.Sample.Value.Value))
+            throw new ArgumentOutOfRangeException(nameof(item), "Telemetry values must be finite or null.");
+        if (item.Sample.Value.HasValue && item.Sample.Status != TelemetryValueStatus.Available)
+            throw new ArgumentException("A numeric value must have Available status.", nameof(item));
+        if (!item.Sample.Value.HasValue && item.Sample.Status == TelemetryValueStatus.Available)
+            throw new ArgumentException("A null value must have a non-Available status.", nameof(item));
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            SqliteConnection.ClearAllPools();
+        }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
+    }
+}
