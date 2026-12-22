@@ -236,7 +236,7 @@ internal sealed class HardwareMonitorService
         if(!snapshot.IsComplete)
         {
             enumerationIncomplete=true;
-            Debug.WriteLine("Hardware collection could not be enumerated completely.");
+            Debug.WriteLine("Hardware collection could not be enumerated completely: "+snapshot.Error);
         }
 
         var result=new List<IHardware>(snapshot.Items.Count);
@@ -268,7 +268,7 @@ internal sealed class HardwareMonitorService
             if(!sensorSnapshot.IsComplete)
             {
                 enumerationIncomplete=true;
-                Debug.WriteLine("A hardware sensor collection could not be enumerated completely.");
+                Debug.WriteLine("A hardware sensor collection could not be enumerated completely: "+sensorSnapshot.Error);
             }
 
             foreach(var sensor in sensorSnapshot.Items)
@@ -289,7 +289,7 @@ internal sealed class HardwareMonitorService
                         catch(Exception ex)
                         {
                             sensorUpdateFailed=true;
-                            Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
+                            Debug.WriteLine($"Reading sensor '{sensorName}' failed: {ex}");
                         }
                     }
 
