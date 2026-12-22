@@ -116,6 +116,12 @@ public sealed class SafeEnumerationTests
         Assert.IsType<InvalidOperationException>(status.Error);
     }
 
+    private static IEnumerable<int> ThrowAfterFirstItem()
+    {
+        yield return 7;
+        throw new InvalidOperationException("MoveNext failed.");
+    }
+
     private sealed class ThrowingEnumeratorEnumerable(bool throwFromCurrent,bool throwFromDispose):IEnumerable<int>
     {
         public IEnumerator<int> GetEnumerator()=>new ThrowingEnumerator(throwFromCurrent,throwFromDispose);
