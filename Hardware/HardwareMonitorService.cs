@@ -64,69 +64,95 @@ internal sealed class HardwareMonitorService
 
     private void RunLoop(CancellationToken cancellationToken)
     {
-        try
+        int consecutiveInitializationFailures=0;
+
+        while(!cancellationToken.IsCancellationRequested)
         {
-            // A close request may arrive before this dedicated worker is scheduled.
-            if(cancellationToken.IsCancellationRequested)
-                return;
-
-            // Construct and use the LibreHardwareMonitor Computer exclusively on this worker.
-            _computer=new Computer
-            {
-                IsCpuEnabled=true,
-                IsGpuEnabled=true,
-                IsMemoryEnabled=true,
-                IsStorageEnabled=true,
-                IsNetworkEnabled=true
-            };
-
-            // Do not initialize hardware after shutdown has already been requested.
-            if(cancellationToken.IsCancellationRequested)
-                return;
-
-            _computer.Open();
-            while(!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    PollHardware();
-                }
-                catch(Exception ex)
-                {
-                    Debug.WriteLine("Hardware polling cycle failed: "+ex);
-                    Publish(new HardwareMonitorSnapshot(
-                        DateTimeOffset.UtcNow,
-                        Array.Empty<HardwareSensorSnapshot>(),
-                        0,
-                        "Ошибка аппаратного опроса: "+ex.Message));
-                }
-
-                // Wait after each completed poll. Slow hardware must never cause a catch-up
-                // loop or overlapping updates that could increase system load.
-                if(cancellationToken.WaitHandle.WaitOne(PollInterval))
-                    break;
-            }
-        }
-        catch(Exception ex)
-        {
-            Debug.WriteLine("Hardware monitor initialization failed: "+ex);
-            Publish(new HardwareMonitorSnapshot(
-                DateTimeOffset.UtcNow,
-                Array.Empty<HardwareSensorSnapshot>(),
-                0,
-                "Не удалось инициализировать датчики: "+ex.Message));
-        }
-        finally
-        {
-            // Close is deliberately executed by the same worker that owns Open/Update.
-            // Never race Computer.Close() against a sensor update.
+            bool initializationFailed=false;
             try
             {
-                _computer?.Close();
+                // A close request may arrive before this dedicated worker is scheduled.
+                if(cancellationToken.IsCancellationRequested)
+                    break;
+
+                // Construct and use each Computer instance exclusively on this worker.
+                _computer=new Computer
+                {
+                    IsCpuEnabled=true,
+                    IsGpuEnabled=true,
+                    IsMemoryEnabled=true,
+                    IsStorageEnabled=true,
+                    IsNetworkEnabled=true
+                };
+
+                // Do not initialize hardware after shutdown has already been requested.
+                if(cancellationToken.IsCancellationRequested)
+                    break;
+
+                _computer.Open();
+                consecutiveInitializationFailures=0;
+
+                while(!cancellationToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        PollHardware();
+                    }
+                    catch(Exception ex)
+                    {
+                        Debug.WriteLine("Hardware polling cycle failed: "+ex);
+                        Publish(new HardwareMonitorSnapshot(
+                            DateTimeOffset.UtcNow,
+                            Array.Empty<HardwareSensorSnapshot>(),
+                            0,
+                            "Ошибка аппаратного опроса: "+ex.Message));
+                    }
+
+                    // Wait after each completed poll. Slow hardware must never cause a catch-up
+                    // loop or overlapping updates that could increase system load.
+                    if(cancellationToken.WaitHandle.WaitOne(PollInterval))
+                        break;
+                }
             }
             catch(Exception ex)
             {
-                Debug.WriteLine("Hardware monitor close failed: "+ex);
+                initializationFailed=true;
+                consecutiveInitializationFailures++;
+                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveInitializationFailures);
+                Debug.WriteLine(
+                    $"Hardware monitor initialization/session failed. Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
+                Publish(new HardwareMonitorSnapshot(
+                    DateTimeOffset.UtcNow,
+                    Array.Empty<HardwareSensorSnapshot>(),
+                    0,
+                    "Не удалось инициализировать датчики: "+ex.Message));
+            }
+            finally
+            {
+                // Close is deliberately executed by the same worker that owns Open/Update.
+                // Even a partially opened instance is closed before a new attempt.
+                try
+                {
+                    _computer?.Close();
+                }
+                catch(Exception ex)
+                {
+                    Debug.WriteLine("Hardware monitor close failed: "+ex);
+                }
+                finally
+                {
+                    _computer=null;
+                }
+            }
+
+            if(cancellationToken.IsCancellationRequested)
+                break;
+
+            if(initializationFailed)
+            {
+                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveInitializationFailures);
+                if(cancellationToken.WaitHandle.WaitOne(retryDelay))
+                    break;
             }
         }
     }
