@@ -95,6 +95,10 @@ public sealed class TelemetrySpool
             _pending[sequence] = new SpoolEntry(sequence, file, length);
             _pendingBytes += length;
         }
+
+        // If the only maximum-sequence file was quarantined or could not be inspected,
+        // there is no pending work that needs its sequence reservation.
+        ResetSequenceIfEmpty();
     }
 
     public int PendingBatchCount
