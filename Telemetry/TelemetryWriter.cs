@@ -11,7 +11,7 @@ namespace PCMonitorLite.Telemetry;
 public sealed class TelemetryWriter : IAsyncDisposable
 {
     private readonly ITelemetryStore _store;
-    private readonly TelemetrySpool? _spool;
+    private TelemetrySpool? _spool;
     private readonly Channel<IReadOnlyList<TelemetryWrite>> _queue;
     private readonly Task _workerTask;
     private readonly int _maxAttempts;
@@ -72,11 +72,22 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public long TransientSqliteFailureCount => Interlocked.Read(ref _transientSqliteFailureCount);
     public long PermanentSqliteFailureCount => Interlocked.Read(ref _permanentSqliteFailureCount);
     public long UnknownSqliteFailureCount => Interlocked.Read(ref _unknownSqliteFailureCount);
-    public int SpoolPendingBatchCount => _spool?.PendingBatchCount ?? 0;
-    public long SpoolPendingBytes => _spool?.PendingBytes ?? 0;
-    public int SpoolQuarantinedBatchCount => _spool?.QuarantinedBatchCount ?? 0;
+    public int SpoolPendingBatchCount => Volatile.Read(ref _spool)?.PendingBatchCount ?? 0;
+    public long SpoolPendingBytes => Volatile.Read(ref _spool)?.PendingBytes ?? 0;
+    public int SpoolQuarantinedBatchCount => Volatile.Read(ref _spool)?.QuarantinedBatchCount ?? 0;
     public string? LastError => Volatile.Read(ref _lastError);
     public bool IsWorkerStopped => _workerTask.IsCompleted;
+
+    /// <summary>
+    /// Attaches a disk spool after startup when the directory becomes available.
+    /// The spool can only be attached once and never replaced while the writer is running.
+    /// </summary>
+    public bool TryAttachSpool(TelemetrySpool spool)
+    {
+        ArgumentNullException.ThrowIfNull(spool);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return Interlocked.CompareExchange(ref _spool, spool, null) is null;
+    }
 
     /// <summary>
     /// Copies and queues a complete polling snapshot without waiting for database or disk I/O.
@@ -139,7 +150,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
     private async Task ProcessBatchAsync(IReadOnlyList<TelemetryWrite> batch)
     {
-        if (_spool is not null && _spool.PendingBatchCount > 0)
+        var spool = Volatile.Read(ref _spool);
+        if (spool is not null && spool.PendingBatchCount > 0)
         {
             if (DateTime.UtcNow < _nextStoreRetryUtc)
             {
@@ -166,7 +178,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
         if (Volatile.Read(ref _emergencyShutdown) != 0)
             return;
 
-        if (_spool is not null)
+        if (Volatile.Read(ref _spool) is not null)
         {
             _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
             PersistToSpool(batch);
@@ -262,16 +274,17 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
     private async Task<bool> ReplayPendingBatchesAsync(CancellationToken cancellationToken)
     {
-        if (_spool is null)
+        var spool = Volatile.Read(ref _spool);
+        if (spool is null)
             return true;
 
         int replayed = 0;
-        while (_spool.PendingBatchCount > 0 && replayed < _maxReplayBatchesPerCycle)
+        while (spool.PendingBatchCount > 0 && replayed < _maxReplayBatchesPerCycle)
         {
             TelemetrySpoolBatch? pending;
             try
             {
-                pending = await _spool.ReadNextAsync(cancellationToken).ConfigureAwait(false);
+                pending = await spool.ReadNextAsync(cancellationToken).ConfigureAwait(false);
                 if (pending is null)
                     return true;
 
@@ -281,13 +294,11 @@ public sealed class TelemetryWriter : IAsyncDisposable
                     return false;
                 }
 
-                _spool.Remove(pending);
+                spool.Remove(pending);
                 replayed++;
             }
             catch (TelemetrySpoolCorruptBatchException ex)
             {
-                // The corrupt file has already been moved to quarantine. Count it against
-                // this replay cycle, then continue with the next oldest durable batch.
                 replayed++;
                 Volatile.Write(ref _lastError,
                     $"Corrupt telemetry batch {ex.Sequence} was quarantined; continuing spool replay.");
@@ -298,18 +309,19 @@ public sealed class TelemetryWriter : IAsyncDisposable
                     return false;
                 _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
                 Volatile.Write(ref _lastError,
-                    $"Telemetry spool replay failed; { _spool.PendingBatchCount } batches remain: {ex.Message}");
+                    $"Telemetry spool replay failed; {spool.PendingBatchCount} batches remain: {ex.Message}");
                 return false;
             }
         }
 
-        return _spool.PendingBatchCount == 0;
+        return spool.PendingBatchCount == 0;
     }
 
     private void PersistToSpool(IReadOnlyCollection<TelemetryWrite> batch)
     {
         string? error = null;
-        if (_spool is not null && _spool.TryEnqueue(batch, out error))
+        var spool = Volatile.Read(ref _spool);
+        if (spool is not null && spool.TryEnqueue(batch, out error))
             return;
 
         Interlocked.Add(ref _failedSampleCount, batch.Count);
@@ -383,8 +395,9 @@ public sealed class TelemetryWriter : IAsyncDisposable
             // The writer is already shutting down.
         }
 
-        bool spoolCompleted = pendingBatches.Count == 0 || _spool is not null;
-        if (_spool is null && pendingBatches.Count > 0)
+        var spool = Volatile.Read(ref _spool);
+        bool spoolCompleted = pendingBatches.Count == 0 || spool is not null;
+        if (spool is null && pendingBatches.Count > 0)
         {
             foreach (var batch in pendingBatches)
             {
@@ -394,7 +407,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
             Volatile.Write(ref _lastError,
                 "Emergency shutdown could not preserve telemetry because the disk spool is unavailable.");
         }
-        else if (_spool is not null)
+        else if (spool is not null)
         {
             long failedBeforeSpooling = FailedSampleCount;
             long spoolFailuresBefore = SpoolFailureCount;
