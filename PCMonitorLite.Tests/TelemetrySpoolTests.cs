@@ -479,6 +479,46 @@ public sealed class TelemetrySpoolTests
         await store.DisposeAsync();
     }
 
+    [Fact]
+    public void Spool_RejectsInvalidTelemetryBeforeWritingPendingFile()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var invalidWrite = new TelemetryWrite(
+            new TelemetryMetricDefinition("invalid", "invalid", "Test", "Invalid", "unit"),
+            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.NotDetected));
+
+        Assert.False(spool.TryEnqueue(new[] { invalidWrite }, out var error));
+        Assert.Contains("invalid", error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, spool.PendingBatchCount);
+        Assert.Empty(Directory.GetFiles(directory, "*.pending"));
+
+        Assert.True(spool.TryEnqueue(CreateBatch("valid-after-rejection"), out var validError), validError);
+        string[] pendingFiles = Directory.GetFiles(directory, "*.pending");
+        Assert.Single(pendingFiles);
+        Assert.Equal("00000000000000000001.pending", Path.GetFileName(pendingFiles[0]));
+    }
+
+    [Fact]
+    public async Task Spool_RejectsEnqueueWhenSequenceSpaceIsExhausted()
+    {
+        string directory = CreateTempDirectory();
+        long lastUsableSequence = long.MaxValue - 1;
+        string existingPath = Path.Combine(
+            directory,
+            lastUsableSequence.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".pending");
+        await File.WriteAllTextAsync(existingPath, JsonSerializer.Serialize(CreateBatch("last-existing")));
+
+        var spool = new TelemetrySpool(directory);
+        Assert.Equal(1, spool.PendingBatchCount);
+
+        Assert.False(spool.TryEnqueue(CreateBatch("sequence-overflow"), out var error));
+        Assert.Contains("sequence", error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.True(File.Exists(existingPath));
+        Assert.Single(Directory.GetFiles(directory, "*.pending"));
+    }
+
     private sealed class CommitThenFailOnceStore(SqliteTelemetryStore innerStore) : ITelemetryStore
     {
         private int _failAfterCommit = 1;
