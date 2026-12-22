@@ -38,7 +38,19 @@ public partial class MainWindow : Window
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         UpdateReadings(); UpdateProcesses();
     }
-    private void Window_Loaded(object sender,RoutedEventArgs e) { AutoStartCheck.IsChecked=IsAutoStartEnabled(); }
+    private void Window_Loaded(object sender,RoutedEventArgs e)
+    {
+        AutoStartCheck.IsChecked=IsAutoStartEnabled();
+        UpdateSecondaryCardColumns();
+    }
+
+    private void SecondaryCardsGrid_SizeChanged(object sender,SizeChangedEventArgs e) => UpdateSecondaryCardColumns();
+
+    private void UpdateSecondaryCardColumns()
+    {
+        // Keep four compact cards on wide layouts and switch to a 2x2 grid on narrow windows.
+        SecondaryCardsGrid.Columns = SecondaryCardsGrid.ActualWidth < 900 ? 2 : 4;
+    }
     private IntPtr WndProc(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp,ref bool handled) { if(msg==WmHotkey && wp.ToInt32()==HotkeyId) { ToggleOverlay(); handled=true; } return IntPtr.Zero; }
     private void RefreshButton_Click(object s,RoutedEventArgs e)=>UpdateReadings();
     private void OverlayButton_Click(object s,RoutedEventArgs e)=>ToggleOverlay();
