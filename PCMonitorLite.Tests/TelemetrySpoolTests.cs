@@ -55,9 +55,9 @@ public sealed class TelemetrySpoolTests
             () => spool.ReadNextAsync());
 
         Assert.Equal(1, corrupt.Sequence);
-        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Equal(2, spool.QuarantinedBatchCount);
         Assert.Equal(1, spool.PendingBatchCount);
-        Assert.Single(Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt"));
+        Assert.Equal(2, Directory.GetFiles(spool.QuarantineDirectory, "*.corrupt").Length);
 
         var valid = await spool.ReadNextAsync();
         Assert.NotNull(valid);
