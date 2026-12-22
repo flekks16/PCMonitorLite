@@ -97,6 +97,34 @@ public sealed class SqliteTelemetryStoreTests
     }
 
     [Fact]
+    public async Task DeleteSamplesBefore_PreservesSampleExactlyAtCutoff()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        await using var store = new SqliteTelemetryStore(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "system/disk/used_gb", "system/disk/used_gb", "disk", "Disk used", "GB");
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-24).ToUnixTimeMilliseconds();
+        var boundaryTime = DateTimeOffset.FromUnixTimeMilliseconds(cutoff);
+        var olderTime = boundaryTime.AddMilliseconds(-1);
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(metric, new TelemetrySample(olderTime, 10, TelemetryValueStatus.Available)),
+            new TelemetryWrite(metric, new TelemetrySample(boundaryTime, 11, TelemetryValueStatus.Available))
+        });
+
+        int deleted = await store.DeleteSamplesBeforeAsync(boundaryTime);
+        var remaining = await store.ReadSamplesAsync(metric.MetricId, olderTime, boundaryTime);
+
+        Assert.Equal(1, deleted);
+        var retained = Assert.Single(remaining);
+        Assert.Equal(11, retained.Value);
+        Assert.Equal(cutoff, retained.TimestampUtc.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
     public async Task SaveBatch_InvalidNullStatus_IsRejectedWithoutPartialWrite()
     {
         string directory = CreateTempDirectory();
