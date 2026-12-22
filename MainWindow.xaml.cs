@@ -21,7 +21,12 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
-    private long _lastRecv, _lastSent; private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue; private bool _netPrimed, _pingPending;
+    private long _lastRecv, _lastSent;
+    private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue, _lastAdapterRefresh=DateTime.MinValue;
+    private bool _netPrimed, _pingPending, _networkAdapterInitialized;
+    private string? _selectedAdapterId;
+    private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
+    private readonly Queue<double?> _fanHistory=new();
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -42,6 +47,7 @@ public partial class MainWindow : Window
     {
         AutoStartCheck.IsChecked=IsAutoStartEnabled();
         UpdateSecondaryCardColumns();
+        LoadNetworkAdapterPreference();
     }
 
     private void SecondaryCardsGrid_SizeChanged(object sender,SizeChangedEventArgs e) => UpdateSecondaryCardColumns();
@@ -110,7 +116,13 @@ public partial class MainWindow : Window
                 DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} GB ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} GB{Environment.NewLine}Общий объём: {driveTotal:0.0} GB{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
             }
             UpdateNetwork();
-            var fans=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue).Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList(); FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты: датчик не предоставлен";
+            var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).ToList();
+            var fans=fanSensors.Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList();
+            FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты не получены";
+            FanAvailability.Text=fans.Count>0?$"Доступно каналов: {fans.Count}. Отсутствие показаний не означает неисправность вентилятора.":"Датчик оборотов не предоставлен оборудованием или библиотекой; это не подтверждает неисправность вентилятора.";
+            _fanHistory.Enqueue(fanSensors.Count>0?fanSensors.Average(x=>(double)x.Sensor.Value!.Value):(double?)null);
+            while(_fanHistory.Count>90)_fanHistory.Dequeue();
+            DrawFanHistory();
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
@@ -120,7 +132,151 @@ public partial class MainWindow : Window
             StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика";
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
-    private async void UpdateNetwork() { try { long rx=0,tx=0; foreach(var n in NetworkInterface.GetAllNetworkInterfaces()) { if(n.OperationalStatus!=OperationalStatus.Up||n.NetworkInterfaceType==NetworkInterfaceType.Loopback)continue; var st=n.GetIPv4Statistics(); rx+=st.BytesReceived; tx+=st.BytesSent; } var now=DateTime.UtcNow; double sec=Math.Max((now-_lastNet).TotalSeconds,.1); if(_netPrimed) { NetDown.Text=$"↓ {Math.Max(0,rx-_lastRecv)/sec/1024:0} KB/s"; NetUp.Text=$"↑ {Math.Max(0,tx-_lastSent)/sec/1024:0} KB/s"; } _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true; if(!_pingPending && (now-_lastPing).TotalSeconds>=5) { _pingPending=true; _lastPing=now; try { using var ping=new Ping(); var reply=await ping.SendPingAsync("1.1.1.1",500); PingText.Text=reply.Status==IPStatus.Success?$"Ping {reply.RoundtripTime} ms":"Ping недоступен"; } catch { PingText.Text="Ping недоступен"; } finally { _pingPending=false; } } } catch { PingText.Text="Ping недоступен"; } }
+    private void LoadNetworkAdapterPreference()
+    {
+        try
+        {
+            using var key=Registry.CurrentUser.CreateSubKey(@"Software\flekks");
+            _selectedAdapterId=key?.GetValue("NetworkAdapterId") as string;
+        }
+        catch { _selectedAdapterId=null; }
+        RefreshNetworkAdapterList();
+    }
+
+    private void RefreshNetworkAdapterList()
+    {
+        var adapters=NetworkInterface.GetAllNetworkInterfaces();
+        var options=new List<NetworkAdapterOption>{new("AUTO","Автоматически (основное подключение)")};
+        options.AddRange(adapters.Select(n=>new NetworkAdapterOption(n.Id,$"{n.Name} · {n.NetworkInterfaceType} · {(n.OperationalStatus==OperationalStatus.Up?"подключён":"не подключён")}")));
+        if(!string.IsNullOrWhiteSpace(_selectedAdapterId)&&!adapters.Any(n=>n.Id==_selectedAdapterId))
+            options.Add(new NetworkAdapterOption(_selectedAdapterId,"Сохранённый адаптер недоступен"));
+        NetworkAdapterCombo.ItemsSource=options;
+        NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
+        var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
+        _networkAdapterInitialized=false;
+        NetworkAdapterCombo.SelectedItem=selected;
+        _networkAdapterInitialized=true;
+        _lastAdapterRefresh=DateTime.UtcNow;
+    }
+
+    private void NetworkAdapter_Changed(object sender,System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if(!_networkAdapterInitialized||NetworkAdapterCombo.SelectedItem is not NetworkAdapterOption option)return;
+        _selectedAdapterId=option.Id=="AUTO"?null:option.Id;
+        try
+        {
+            using var key=Registry.CurrentUser.CreateSubKey(@"Software\flekks");
+            if(_selectedAdapterId is null)key?.DeleteValue("NetworkAdapterId",false);
+            else key?.SetValue("NetworkAdapterId",_selectedAdapterId);
+        }
+        catch { }
+        _netPrimed=false;
+    }
+
+    private async void UpdateNetwork()
+    {
+        try
+        {
+            var now=DateTime.UtcNow;
+            if((now-_lastAdapterRefresh).TotalSeconds>30)RefreshNetworkAdapterList();
+            var adapters=NetworkInterface.GetAllNetworkInterfaces();
+            NetworkInterface? selected=null;
+            bool manual=!string.IsNullOrWhiteSpace(_selectedAdapterId);
+            if(manual)selected=adapters.FirstOrDefault(n=>n.Id==_selectedAdapterId&&n.OperationalStatus==OperationalStatus.Up);
+            else
+            {
+                selected=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback&&n.GetIPProperties().GatewayAddresses.Any(g=>g.Address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))
+                    ??adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback);
+            }
+
+            IPAddress? gateway=null;
+            if(selected is not null)
+            {
+                try { gateway=selected.GetIPProperties().GatewayAddresses.Select(g=>g.Address).FirstOrDefault(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&!IPAddress.IsLoopback(a)); } catch { }
+            }
+
+            if(selected is null)
+            {
+                NetDown.Text="↓ Н/Д"; NetUp.Text="↑ Н/Д";
+                _networkHistory.Enqueue((null,null));
+            }
+            else
+            {
+                var stats=selected.GetIPv4Statistics();
+                long rx=stats.BytesReceived,tx=stats.BytesSent;
+                double sec=Math.Max((now-_lastNet).TotalSeconds,.1);
+                double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec/1024d:null;
+                double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec/1024d:null;
+                NetDown.Text=down.HasValue?$"↓ {down.Value:0.0} KB/s":"↓ —";
+                NetUp.Text=up.HasValue?$"↑ {up.Value:0.0} KB/s":"↑ —";
+                _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true;
+                _networkHistory.Enqueue((down,up));
+            }
+            while(_networkHistory.Count>90)_networkHistory.Dequeue();
+            DrawNetworkHistory();
+
+            if(!_pingPending&&(now-_lastPing).TotalSeconds>=5)
+            {
+                _pingPending=true;_lastPing=now;
+                try
+                {
+                    var gatewayTask=PingAddressAsync(gateway);
+                    var internetTask=PingAddressAsync(IPAddress.Parse("1.1.1.1"));
+                    await Task.WhenAll(gatewayTask,internetTask);
+                    string gatewayText=gateway is null?"Роутер Н/Д":gatewayTask.Result;
+                    PingText.Text=$"{gatewayText} · Интернет {internetTask.Result}";
+                }
+                finally { _pingPending=false; }
+            }
+        }
+        catch
+        {
+            NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
+            PingText.Text="Проверка сети временно недоступна";
+            _networkHistory.Enqueue((null,null));
+            while(_networkHistory.Count>90)_networkHistory.Dequeue();
+            DrawNetworkHistory();
+        }
+    }
+
+    private static async Task<string> PingAddressAsync(IPAddress? address)
+    {
+        if(address is null)return "Н/Д";
+        try
+        {
+            using var ping=new Ping();
+            var reply=await ping.SendPingAsync(address,700);
+            return reply.Status==IPStatus.Success?$"{reply.RoundtripTime} ms":"тайм-аут";
+        }
+        catch { return "ошибка"; }
+    }
+
+    private void DrawNetworkHistory()
+    {
+        DrawMiniMetric(NetworkMiniHistory,_networkHistory.Select(p=>p.Down).ToArray(),Brushes.MediumPurple);
+    }
+
+    private void DrawFanHistory()
+    {
+        DrawMiniMetric(FanMiniHistory,_fanHistory.ToArray(),Brushes.MediumPurple);
+    }
+
+    private static void DrawMiniMetric(Canvas canvas,double?[] values,Brush brush)
+    {
+        canvas.Children.Clear();
+        if(values.Length<2||canvas.ActualWidth<2||canvas.ActualHeight<2)return;
+        double max=values.Where(v=>v.HasValue&&double.IsFinite(v.Value)).Select(v=>v!.Value).DefaultIfEmpty(0).Max();
+        if(max<=0)return;
+        Polyline? segment=null;
+        for(int i=0;i<values.Length;i++)
+        {
+            if(!values[i].HasValue||!double.IsFinite(values[i]!.Value)){segment=null;continue;}
+            if(segment is null){segment=new Polyline{Stroke=brush,StrokeThickness=1.5,Opacity=.9};canvas.Children.Add(segment);}
+            double px=i/(double)Math.Max(1,values.Length-1)*canvas.ActualWidth;
+            double py=canvas.ActualHeight-Math.Clamp(values[i]!.Value/max,0,1)*canvas.ActualHeight;
+            segment.Points.Add(new Point(px,py));
+        }
+    }
     private void UpdateProcesses() { try { var now=DateTime.UtcNow; double sec=Math.Max((now-_lastProc).TotalSeconds,.1); var procs=Process.GetProcesses(); var current=new Dictionary<int,TimeSpan>(); var list=new List<ProcRow>(); foreach(var p in procs) { try { var t=p.TotalProcessorTime; double cpu=0; if(_procCpu.TryGetValue(p.Id,out var old)) cpu=(t-old).TotalMilliseconds/sec/Environment.ProcessorCount; current[p.Id]=t; if(cpu>.15) list.Add(new ProcRow(p.ProcessName,$"CPU {cpu:0.0}%")); } catch{} } _procCpu.Clear(); foreach(var kv in current)_procCpu[kv.Key]=kv.Value; _lastProc=now; ProcessList.ItemsSource=list.OrderByDescending(x=>double.TryParse(x.Cpu.Replace("CPU ","").Replace("%",""),out var n)?n:0).Take(6).ToList(); foreach(var p in procs)p.Dispose(); } catch{} }
     private static string FormatExtraSensors(List<(HardwareType Type,ISensor Sensor)> sensors,params HardwareType[] hardwareTypes)
     {
@@ -235,5 +391,6 @@ public partial class MainWindow : Window
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} W":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} GB":"Н/Д";
     protected override void OnClosed(EventArgs e){_timer.Stop();_processTimer.Stop();var h=new WindowInteropHelper(this).Handle;if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);_source?.RemoveHook(WndProc);_computer.Close();_overlay?.Close();base.OnClosed(e);}
     private sealed record ProcRow(string Name,string Cpu);
+    private sealed record NetworkAdapterOption(string Id,string Name);
 }
 internal sealed class UpdateVisitor:IVisitor { public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){h.Update();foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
