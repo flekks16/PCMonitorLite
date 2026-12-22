@@ -77,6 +77,87 @@ public sealed class TelemetrySpoolTests
         await store.DisposeAsync();
     }
 
+
+    [Fact]
+    public async Task Shutdown_WhenStoreStalls_SpoolsInFlightAndQueuedBatches()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("in-flight")));
+        await store.SaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("queued")));
+
+        var result = await writer.ShutdownAsync(
+            gracefulTimeout: TimeSpan.FromMilliseconds(50),
+            emergencySpoolTimeout: TimeSpan.FromSeconds(2));
+
+        Assert.False(result.GracefulDrainCompleted);
+        Assert.True(result.EmergencySpoolCompleted);
+        Assert.False(result.WorkerStopped);
+        Assert.Equal(2, result.EmergencySpoolBatchCount);
+        Assert.Equal(2, spool.PendingBatchCount);
+
+        var first = await spool.ReadNextAsync();
+        Assert.NotNull(first);
+        Assert.Equal("in-flight", first!.Writes[0].Metric.MetricId);
+        spool.Remove(first);
+
+        var second = await spool.ReadNextAsync();
+        Assert.NotNull(second);
+        Assert.Equal("queued", second!.Writes[0].Metric.MetricId);
+        spool.Remove(second);
+
+        store.ReleaseSave.TrySetResult();
+        await WaitUntilAsync(() => writer.IsWorkerStopped);
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
+    private sealed class BlockingTelemetryStore : ITelemetryStore
+    {
+        public TaskCompletionSource SaveStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseSave { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public async Task SaveBatchAsync(
+            IReadOnlyCollection<TelemetryWrite> batch,
+            CancellationToken cancellationToken = default)
+        {
+            SaveStarted.TrySetResult();
+            // Deliberately ignores cancellation to simulate a provider or disk call that stalls.
+            await ReleaseSave.Task.ConfigureAwait(false);
+        }
+
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetryMetricDefinition>>(Array.Empty<TelemetryMetricDefinition>());
+
+        public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(
+            string metricId,
+            DateTimeOffset fromUtc,
+            DateTimeOffset toUtc,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
+
+        public Task<int> DeleteSamplesBeforeAsync(
+            DateTimeOffset cutoffUtc,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private static IReadOnlyCollection<TelemetryWrite> CreateBatch(string id)
     {
         return new[]
