@@ -104,6 +104,8 @@ public sealed class SqliteErrorClassifierTests
         Assert.Equal(1, writer.TransientSqliteFailureCount);
         Assert.Equal(0, writer.PermanentSqliteFailureCount);
         Assert.Equal(0, writer.FailedSampleCount);
+        Assert.Contains("busy or locked", writer.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("after 3 attempts", writer.LastError, StringComparison.OrdinalIgnoreCase);
 
         await writer.DisposeAsync();
         await store.DisposeAsync();
