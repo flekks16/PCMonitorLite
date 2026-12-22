@@ -25,13 +25,14 @@ public partial class MainWindow : Window
     private long _lastRecv, _lastSent;
     private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue, _lastAdapterRefresh=DateTime.MinValue;
     private bool _netPrimed, _pingPending, _networkAdapterInitialized;
-    private string? _selectedAdapterId;
+    private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Queue<double?> _fanHistory=new();
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
     [DllImport("kernel32.dll", CharSet=CharSet.Auto, SetLastError=true)] private static extern bool GlobalMemoryStatusEx([In,Out] MEMORYSTATUSEX lpBuffer);
+    [DllImport("iphlpapi.dll", SetLastError=true)] private static extern uint GetBestInterface(uint dwDestAddr,out uint pdwBestIfIndex);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hWnd,int id,uint fsModifiers,uint vk);
     [DllImport("user32.dll",SetLastError=true)] private static extern bool UnregisterHotKey(IntPtr hWnd,int id);
 
@@ -200,6 +201,34 @@ public partial class MainWindow : Window
         _netPrimed=false;
     }
 
+    private static uint? GetBestIpv4InterfaceIndex()
+    {
+        try
+        {
+            uint destination=BitConverter.ToUInt32(IPAddress.Parse("1.1.1.1").GetAddressBytes(),0);
+            return GetBestInterface(destination,out uint index)==0?index:null;
+        }
+        catch { return null; }
+    }
+
+    private static uint? GetIpv4InterfaceIndex(NetworkInterface adapter)
+    {
+        try { return (uint?)adapter.GetIPProperties().GetIPv4Properties()?.Index; }
+        catch { return null; }
+    }
+
+    private static bool HasIpv4Gateway(NetworkInterface adapter)
+    {
+        try { return adapter.GetIPProperties().GatewayAddresses.Any(g=>g.Address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&!IPAddress.IsLoopback(g.Address)); }
+        catch { return false; }
+    }
+
+    private static IPAddress? GetIpv4Gateway(NetworkInterface adapter)
+    {
+        try { return adapter.GetIPProperties().GatewayAddresses.Select(g=>g.Address).FirstOrDefault(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&!IPAddress.IsLoopback(a)); }
+        catch { return null; }
+    }
+
     private async void UpdateNetwork()
     {
         try
@@ -212,24 +241,28 @@ public partial class MainWindow : Window
             if(manual)selected=adapters.FirstOrDefault(n=>n.Id==_selectedAdapterId&&n.OperationalStatus==OperationalStatus.Up);
             else
             {
-                selected=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback&&n.GetIPProperties().GatewayAddresses.Any(g=>g.Address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))
-                    ??adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback);
+                uint? bestIndex=GetBestIpv4InterfaceIndex();
+                if(bestIndex.HasValue)
+                    selected=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback&&GetIpv4InterfaceIndex(n)==bestIndex.Value);
+                selected??=adapters.Where(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
+                    .OrderByDescending(HasIpv4Gateway).FirstOrDefault();
             }
 
-            IPAddress? gateway=null;
-            if(selected is not null)
-            {
-                try { gateway=selected.GetIPProperties().GatewayAddresses.Select(g=>g.Address).FirstOrDefault(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&!IPAddress.IsLoopback(a)); } catch { }
-            }
+            IPAddress? gateway=selected is null?null:GetIpv4Gateway(selected);
 
             if(selected is null)
             {
-                _netPrimed=false;
+                _netPrimed=false; _activeAdapterId=null;
                 NetDown.Text="↓ Н/Д"; NetUp.Text="↑ Н/Д";
                 _networkHistory.Enqueue((null,null));
             }
             else
             {
+                if(!string.Equals(_activeAdapterId,selected.Id,StringComparison.Ordinal))
+                {
+                    _netPrimed=false;
+                    _activeAdapterId=selected.Id;
+                }
                 var stats=selected.GetIPv4Statistics();
                 long rx=stats.BytesReceived,tx=stats.BytesSent;
                 double sec=Math.Max((now-_lastNet).TotalSeconds,.1);
