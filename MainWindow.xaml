@@ -240,7 +240,7 @@
                         <StackPanel>
                             <TextBlock Text="ВЕНТИЛЯТОРЫ И ПИТАНИЕ" Style="{StaticResource SectionTitle}"/>
                             <StackPanel x:Name="FanChannelsPanel" Margin="0,8,0,4">
-                                <TextBlock Text="Ожидание данных вентиляторов…" Foreground="#D5D0DF" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="FanEmptyState" Text="Ожидание данных вентиляторов…" Foreground="#D5D0DF" TextWrapping="Wrap"/>
                             </StackPanel>
                             <Expander x:Name="UnavailableFansExpander" Header="Недоступные каналы (0)" Visibility="Collapsed" Margin="0,3,0,4" FontSize="10" Foreground="{StaticResource MutedBrush}">
                                 <StackPanel x:Name="UnavailableFanChannelsPanel" Margin="8,4,0,0"/>
