@@ -706,17 +706,18 @@ public partial class MainWindow : Window
         var writer=_telemetryWriter;
         if(writer is null)return;
 
-        string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
+        // Ping uses the operating system's route selection and is not bound to the
+        // adapter selected for throughput monitoring. Keep these metrics system-wide.
         DateTimeOffset timestamp=DateTimeOffset.UtcNow;
         var batch=new[]
         {
             CreatePingTelemetryWrite(
-                $"network/{adapterSuffix}/gateway_ping_ms",
-                "Сеть · задержка до роутера",
+                "network/gateway_ping_ms",
+                "Сеть · задержка до шлюза",
                 timestamp,
                 gateway),
             CreatePingTelemetryWrite(
-                $"network/{adapterSuffix}/internet_ping_ms",
+                "network/internet_ping_ms",
                 "Сеть · задержка до интернета",
                 timestamp,
                 internet)
