@@ -67,7 +67,7 @@ public partial class MainWindow : Window
     private void UpdateReadings()
     {
         try {
-            _computer.Accept(new UpdateVisitor()); var sensors=EnumerateSensors(_computer.Hardware).ToList();
+            var visitor=new UpdateVisitor(); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
             float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
             float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
             float? cpuF=Find(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")??Find(sensors,HardwareType.Cpu,SensorType.Clock);
@@ -434,11 +434,11 @@ public partial class MainWindow : Window
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
-    private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list){foreach(var hw in list){foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware))yield return sub;}}
+    private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
     private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} W":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} GB":"Н/Д";
     protected override void OnClosed(EventArgs e){_timer.Stop();_processTimer.Stop();var h=new WindowInteropHelper(this).Handle;if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);_source?.RemoveHook(WndProc);_computer.Close();_overlay?.Close();base.OnClosed(e);}
     private sealed record ProcRow(string Name,string Cpu);
     private sealed record NetworkAdapterOption(string Id,string Name);
 }
-internal sealed class UpdateVisitor:IVisitor { public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){h.Update();foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
+internal sealed class UpdateVisitor:IVisitor { public HashSet<IHardware> FailedHardware { get; }=new(); public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){try{h.Update();}catch{FailedHardware.Add(h);return;}foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
