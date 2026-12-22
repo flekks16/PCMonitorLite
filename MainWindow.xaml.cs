@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     };
     private readonly Computer _computer = new() { IsCpuEnabled=true, IsGpuEnabled=true, IsMemoryEnabled=true, IsStorageEnabled=true, IsNetworkEnabled=true };
     private readonly HardwareUpdateRetryPolicy<IHardware> _hardwareUpdateRetryPolicy = new();
+    private string? _hardwareInitializationError;
     private readonly DispatcherTimer _timer = new() { Interval=TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _processTimer = new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly DispatcherTimer _historyRefreshTimer = new() { Interval=TimeSpan.FromSeconds(5) };
@@ -74,8 +75,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        try { _computer.Open(); StatusText.Text="Датчики и системная телеметрия запущены."; }
-        catch(Exception ex) { StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
+        try { _computer.Open(); _hardwareInitializationError=null; StatusText.Text="Датчики и системная телеметрия запущены."; }
+        catch(Exception ex) { _hardwareInitializationError=ex.Message; StatusText.Text="Ошибка инициализации датчиков: "+ex.Message; }
         SourceInitialized += (_,_) => { var h=new WindowInteropHelper(this).Handle; _source=HwndSource.FromHwnd(h); _source?.AddHook(WndProc); if(!RegisterHotKey(h,HotkeyId,ModNoRepeat,VkF10)) StatusText.Text="F10 занята другой программой; используйте кнопку оверлея."; };
         _timer.Tick += (_,_) => UpdateReadings(); _timer.Start(); _processTimer.Tick += (_,_)=>UpdateProcesses(); _processTimer.Start();
         _retentionTimer.Tick += (_,_) => { if(!_retentionCleanupRunning)_retentionCleanupTask=CleanupTelemetryRetentionAsync(); };
@@ -541,12 +542,25 @@ public partial class MainWindow : Window
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
                     : string.Empty;
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{sqliteFailures}{quarantineStatus}{error}";
+                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
+                    ? " · датчики не инициализированы: "+hardwareError
+                    : string.Empty;
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · {storageState}{bufferStatus} · потери {dropped} · ошибки записи {failed}{spoolError}{sqliteFailures}{quarantineStatus}{error}{hardwareStatus}";
             }
             else if(_telemetryInitializationError is { } storageError)
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}";
+            {
+                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
+                    ? " · датчики не инициализированы: "+hardwareError
+                    : string.Empty;
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · сохранение истории недоступно: {storageError}{hardwareStatus}";
+            }
             else
-                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика";
+            {
+                string hardwareStatus=_hardwareInitializationError is { Length: > 0 } hardwareError
+                    ? " · датчики не инициализированы: "+hardwareError
+                    : string.Empty;
+                StatusText.Text=$"{DateTime.Now:HH:mm:ss} · опрос 1 сек · F10 оверлей · значения Н/Д означают отсутствие доступного датчика{hardwareStatus}";
+            }
         } catch(Exception ex) { StatusText.Text="Ошибка телеметрии: "+ex.Message; }
     }
     private void EnqueueTelemetrySnapshot(
