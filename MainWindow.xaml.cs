@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     private long _lastRecv, _lastSent;
     private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue, _lastAdapterRefresh=DateTime.MinValue;
     private bool _netPrimed, _pingPending, _networkAdapterInitialized;
+    private Task? _networkPingTask;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -647,7 +648,7 @@ public partial class MainWindow : Window
         catch { return null; }
     }
 
-    private async void UpdateNetwork()
+    private void UpdateNetwork()
     {
         try
         {
@@ -698,21 +699,12 @@ public partial class MainWindow : Window
 
             if(!_pingPending&&(now-_lastPing).TotalSeconds>=5)
             {
-                _pingPending=true;_lastPing=now;
-                try
-                {
-                    var gatewayTask=PingAddressAsync(gateway);
-                    var internetTask=PingAddressAsync(IPAddress.Parse("1.1.1.1"));
-                    await Task.WhenAll(gatewayTask,internetTask);
-                    var gatewayResult=gatewayTask.Result;
-                    var internetResult=internetTask.Result;
-                    PingText.Text=$"{gatewayResult.DisplayText} · Интернет {internetResult.DisplayText}";
-                    EnqueuePingTelemetry(gatewayResult,internetResult);
-                }
-                finally { _pingPending=false; }
+                _pingPending=true;
+                _lastPing=now;
+                _networkPingTask=UpdatePingAsync(gateway);
             }
         }
-        catch
+        catch(Exception ex)
         {
             _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
             _netPrimed=false;
@@ -721,6 +713,30 @@ public partial class MainWindow : Window
             _networkHistory.Enqueue((null,null));
             while(_networkHistory.Count>90)_networkHistory.Dequeue();
             DrawNetworkHistory();
+            Debug.WriteLine("Network monitoring update failed: "+ex);
+        }
+    }
+
+    private async Task UpdatePingAsync(IPAddress? gateway)
+    {
+        try
+        {
+            var gatewayTask=PingAddressAsync(gateway);
+            var internetTask=PingAddressAsync(IPAddress.Parse("1.1.1.1"));
+            await Task.WhenAll(gatewayTask,internetTask);
+            var gatewayResult=await gatewayTask;
+            var internetResult=await internetTask;
+            PingText.Text=$"{gatewayResult.DisplayText} · Интернет {internetResult.DisplayText}";
+            EnqueuePingTelemetry(gatewayResult,internetResult);
+        }
+        catch(Exception ex)
+        {
+            PingText.Text="Проверка сети временно недоступна";
+            Debug.WriteLine("Network ping update failed: "+ex);
+        }
+        finally
+        {
+            _pingPending=false;
         }
     }
 
