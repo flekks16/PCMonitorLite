@@ -113,7 +113,10 @@ public sealed class TelemetryWriter : IAsyncDisposable
         }
 
         if (await TrySaveWithRetriesAsync(batch).ConfigureAwait(false))
+        {
+            Volatile.Write(ref _lastError, null);
             return;
+        }
 
         if (_spool is not null)
         {
