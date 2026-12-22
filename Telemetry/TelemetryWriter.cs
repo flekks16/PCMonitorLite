@@ -243,9 +243,16 @@ public sealed class TelemetryWriter : IAsyncDisposable
             }
         }
 
-        if (lastException is not SqliteException { } permanent
-            || SqliteErrorClassifier.Classify(permanent.SqliteErrorCode, permanent.SqliteExtendedErrorCode)
-                != SqliteFailureKind.Permanent)
+        bool providerManagedBusy = lastException is SqliteException busyException
+            && SqliteErrorClassifier.IsBusyOrLocked(
+                busyException.SqliteErrorCode,
+                busyException.SqliteExtendedErrorCode);
+        bool permanentSqliteFailure = lastException is SqliteException permanentException
+            && SqliteErrorClassifier.Classify(
+                permanentException.SqliteErrorCode,
+                permanentException.SqliteExtendedErrorCode) == SqliteFailureKind.Permanent;
+
+        if (!providerManagedBusy && !permanentSqliteFailure)
         {
             Volatile.Write(ref _lastError,
                 $"Telemetry batch failed after {_maxAttempts} attempts: {lastException?.Message ?? "unknown storage error"}");
