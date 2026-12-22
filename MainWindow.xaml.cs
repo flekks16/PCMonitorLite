@@ -222,7 +222,8 @@ public partial class MainWindow : Window
                 try { await store.DisposeAsync(); }
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
             }
-            StatusText.Text="Сохранение истории недоступно: "+ex.Message;
+            if(!_shutdownStarted)
+                StatusText.Text="Сохранение истории недоступно: "+ex.Message;
         }
     }
 
