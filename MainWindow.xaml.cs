@@ -112,7 +112,7 @@ public partial class MainWindow : Window
         var end=new Point(center+radius*Math.Cos(radians),center+radius*Math.Sin(radians));
         var geometry=new PathGeometry();
         var figure=new PathFigure { StartPoint=new Point(center,center-radius), IsClosed=false };
-        figure.Segments.Add(new ArcSegment(end,new Size(radius,radius),0,false,SweepDirection.Clockwise,true));
+        figure.Segments.Add(new ArcSegment(end,new Size(radius,radius),0,fraction>0.5,SweepDirection.Clockwise,true));
         geometry.Figures.Add(figure);
         ring.Data=geometry;
     }
