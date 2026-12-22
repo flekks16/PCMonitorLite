@@ -1262,8 +1262,16 @@ public partial class MainWindow : Window
                     string processName=process.ProcessName;
                     // Game-only means the recognized game is the foreground application,
                     // not merely running in the background while the user is in another app.
-                    if(GameProcessDetector.IsForegroundGame(processId,foregroundProcessId,processName))
-                        gameRunning=true;
+                    if(processId==(int)foregroundProcessId)
+                    {
+                        string? executablePath=null;
+                        try { executablePath=process.MainModule?.FileName; }
+                        catch { /* Access to the foreground process path can be denied. */ }
+
+                        if(GameProcessDetector.IsForegroundGame(
+                            processId,foregroundProcessId,processName,executablePath))
+                            gameRunning=true;
+                    }
 
                     TimeSpan totalCpuTime=process.TotalProcessorTime;
                     double cpuPercent=0;
