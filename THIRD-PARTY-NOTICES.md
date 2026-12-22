@@ -29,7 +29,7 @@ The SQLitePCLRaw upstream attribution and SQLite public-domain dedication are re
 
 The following packages are distributed under the MIT License:
 
-- `Microsoft.Data.Sqlite` 10.0.16.
+- `Microsoft.Data.Sqlite` and `Microsoft.Data.Sqlite.Core` 10.0.16.
 - `Microsoft.Win32.Registry` 5.0.0.
 - `System.IO.FileSystem.AccessControl` 5.0.0.
 - `System.IO.Ports` 10.0.3.
