@@ -56,6 +56,8 @@ public partial class MainWindow : Window
     private DateTimeOffset? _lastUiHardwareSnapshotObservedAt;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
+    private const int MaxFanChannels=64;
+    private static readonly TimeSpan FanChannelRetention=TimeSpan.FromMinutes(10);
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
     private readonly Dictionary<string,(string Name,double? Rpm)> _currentFanReadings=new(StringComparer.Ordinal);
     private string _cachedCpuExtraSensors="Дополнительные датчики не предоставлены оборудованием.";
@@ -521,6 +523,11 @@ public partial class MainWindow : Window
                 currentFans[key]=($"{item.HardwareType} · {item.Name}",rpm);
                 if(!_fanChannels.TryGetValue(key,out var view))
                 {
+                    // Hardware identifiers can change after driver or device replacement.
+                    // Bound retained WPF elements so repeated hardware churn cannot grow the UI indefinitely.
+                    if(_fanChannels.Count>=MaxFanChannels)
+                        continue;
+
                     view=new FanChannelView();
                     if(FanChannelsPanel.Children.Contains(FanEmptyState))
                         FanChannelsPanel.Children.Remove(FanEmptyState);
@@ -571,6 +578,38 @@ public partial class MainWindow : Window
             }
             else if(FanChannelsPanel.Children.Contains(FanEmptyState))
                 FanChannelsPanel.Children.Remove(FanEmptyState);
+            // Retain unavailable channels briefly for diagnostics, then release their WPF controls
+            // and bounded history. A returning sensor is recreated on the next snapshot.
+            if(isNewHardwareSnapshot)
+            {
+                List<string>? expiredFanKeys=null;
+                foreach(var entry in _fanChannels)
+                {
+                    if(entry.Value.LastSeenUtc.HasValue
+                        &&fanNowUtc-entry.Value.LastSeenUtc.Value>FanChannelRetention)
+                    {
+                        expiredFanKeys??=new List<string>();
+                        expiredFanKeys.Add(entry.Key);
+                    }
+                }
+
+                if(expiredFanKeys is not null)
+                {
+                    foreach(string key in expiredFanKeys)
+                    {
+                        FanChannelView expired=_fanChannels[key];
+                        if(expired.IsUnavailable)
+                            UnavailableFanChannelsPanel.Children.Remove(expired.Container);
+                        else
+                            FanChannelsPanel.Children.Remove(expired.Container);
+                        _fanChannels.Remove(key);
+                    }
+
+                    unavailableFanChannels=Math.Max(0,unavailableFanChannels-expiredFanKeys.Count);
+                    activeFanChannels=Math.Max(0,activeFanChannels-expiredFanKeys.Count);
+                }
+            }
+
             UnavailableFansExpander.Header=$"Недоступные каналы ({unavailableFanChannels})";
             UnavailableFansExpander.Visibility=unavailableFanChannels>0?Visibility.Visible:Visibility.Collapsed;
             if(_fanChannels.Count==0)
