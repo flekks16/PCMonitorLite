@@ -210,9 +210,23 @@ public sealed class TelemetryWriter : IAsyncDisposable
                     }
 
                     if (failureKind == SqliteFailureKind.Transient)
+                    {
                         Interlocked.Increment(ref _transientSqliteFailureCount);
+                        if (SqliteErrorClassifier.IsBusyOrLocked(
+                            sqliteException.SqliteErrorCode,
+                            sqliteException.SqliteExtendedErrorCode))
+                        {
+                            // Microsoft.Data.Sqlite already retries BUSY/LOCKED internally
+                            // until DefaultTimeout. Do not stack another full retry cycle on top.
+                            Volatile.Write(ref _lastError,
+                                $"SQLite remained busy or locked after the provider timeout: {sqliteException.Message}");
+                            break;
+                        }
+                    }
                     else
+                    {
                         Interlocked.Increment(ref _unknownSqliteFailureCount);
+                    }
                 }
 
                 if (attempt < _maxAttempts)
