@@ -23,6 +23,7 @@ public sealed class TelemetrySpool
     private readonly int _maxPendingBatches;
     private readonly object _sync = new();
     private readonly SortedDictionary<long, SpoolEntry> _pending = new();
+    private readonly HashSet<long> _quarantineBlocked = new();
     private long _pendingBytes;
     private int _quarantinedBatchCount;
     private long _nextSequence = 1;
@@ -151,7 +152,30 @@ public sealed class TelemetrySpool
     {
         SpoolEntry? entry;
         lock (_sync)
-            entry = _pending.Count == 0 ? null : _pending.First().Value;
+        {
+            // Retry quarantine moves that previously failed. A permission or filesystem
+            // problem must not make an unreadable oldest batch block later durable batches.
+            foreach (long sequence in _quarantineBlocked.ToArray())
+            {
+                if (!_pending.TryGetValue(sequence, out var blockedEntry))
+                {
+                    _quarantineBlocked.Remove(sequence);
+                    continue;
+                }
+
+                try
+                {
+                    QuarantineEntry(blockedEntry);
+                    _quarantineBlocked.Remove(sequence);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Keep the original file intact and skip it for this read attempt.
+                }
+            }
+
+            entry = _pending.Values.FirstOrDefault(candidate => !_quarantineBlocked.Contains(candidate.Sequence));
+        }
 
         if (entry is null)
             return null;
@@ -174,7 +198,19 @@ public sealed class TelemetrySpool
                 if (_pending.TryGetValue(entry.Sequence, out var current)
                     && string.Equals(current.Path, entry.Path, StringComparison.Ordinal))
                 {
-                    QuarantineEntry(current);
+                    try
+                    {
+                        QuarantineEntry(current);
+                    }
+                    catch (Exception quarantineError) when (
+                        quarantineError is IOException or UnauthorizedAccessException)
+                    {
+                        _quarantineBlocked.Add(entry.Sequence);
+                        throw new TelemetrySpoolQuarantineException(
+                            entry.Sequence,
+                            "Telemetry spool batch is corrupt, but quarantine is currently unavailable. The original file was retained.",
+                            quarantineError);
+                    }
                 }
             }
 
@@ -267,6 +303,21 @@ public sealed record TelemetrySpoolBatch(
 public sealed class TelemetrySpoolCorruptBatchException : IOException
 {
     public TelemetrySpoolCorruptBatchException(long sequence, string message, Exception innerException)
+        : base(message, innerException)
+    {
+        Sequence = sequence;
+    }
+
+    public long Sequence { get; }
+}
+
+/// <summary>
+/// Indicates that a corrupt durable batch could not be moved to quarantine.
+/// The original file is retained and later batches remain readable.
+/// </summary>
+public sealed class TelemetrySpoolQuarantineException : IOException
+{
+    public TelemetrySpoolQuarantineException(long sequence, string message, Exception innerException)
         : base(message, innerException)
     {
         Sequence = sequence;
