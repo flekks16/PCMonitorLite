@@ -71,6 +71,7 @@ public partial class MainWindow : Window
 
         _telemetryInitializationTask=InitializeTelemetryAsync();
         await _telemetryInitializationTask;
+        if(_shutdownStarted)return;
         ResolveHistoryMetricIdsFromCatalog();
         if(_telemetryStore is not null)
         {
