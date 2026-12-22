@@ -1,23 +1,38 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace PCMonitorLite;
 
 /// <summary>
-/// Detects foreground games using a small known-game allowlist and Steam's installed-game manifests.
-/// It deliberately does not classify arbitrary fullscreen applications as games.
+/// Detects the foreground game without treating arbitrary fullscreen applications as games.
+/// Supports known game processes and installed-game locations exposed by major PC launchers.
 /// </summary>
 public static class GameProcessDetector
 {
     private static readonly HashSet<string> KnownProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
+        // Steam / standalone titles
         "cs2", "rdr2", "GTA5", "Cyberpunk2077", "witcher3",
-        "VALORANT-Win64-Shipping", "FortniteClient-Win64-Shipping"
+        // Riot
+        "VALORANT-Win64-Shipping", "VALORANT", "League of Legends",
+        "LeagueClient", "LeagueClientUx", "League of Runeterra",
+        // Epic / Fortnite
+        "FortniteClient-Win64-Shipping", "FortniteLauncher",
+        // Battle.net
+        "Wow", "WowClassic", "Overwatch", "Overwatch.exe", "Diablo IV",
+        "Diablo IV.exe", "Hearthstone", "StarCraft",
+        // EA
+        "EADesktop", "FIFA", "FC24", "FC25", "FC26",
+        // Ubisoft
+        "RainbowSix", "RainbowSix_Vulkan", "FarCry6", "ACValhalla",
+        // Xbox / Microsoft Store
+        "Game", "Minecraft.Windows"
     };
 
     private static readonly object CacheLock = new();
-    private static string[] _steamInstallDirectories = Array.Empty<string>();
-    private static DateTime _nextSteamRefreshUtc = DateTime.MinValue;
+    private static string[] _installedGameDirectories = Array.Empty<string>();
+    private static DateTime _nextRefreshUtc = DateTime.MinValue;
 
     public static bool IsForegroundGame(int processId, uint foregroundProcessId, string? processName)
         => IsForegroundGame(processId, foregroundProcessId, processName, null);
@@ -31,8 +46,16 @@ public static class GameProcessDetector
         if (!string.IsNullOrWhiteSpace(processName) && KnownProcessNames.Contains(processName))
             return true;
 
-        return !string.IsNullOrWhiteSpace(executablePath)
-            && IsInsideKnownSteamGame(executablePath);
+        if (string.IsNullOrWhiteSpace(executablePath))
+            return false;
+
+        foreach (string directory in GetInstalledGameDirectories())
+        {
+            if (IsPathWithinDirectory(executablePath, directory))
+                return true;
+        }
+
+        return false;
     }
 
     public static bool IsPathWithinDirectory(string path, string directory)
@@ -53,106 +76,230 @@ public static class GameProcessDetector
         }
     }
 
-    private static bool IsInsideKnownSteamGame(string executablePath)
-    {
-        string[] directories = GetSteamInstallDirectories();
-        foreach (string directory in directories)
-        {
-            if (IsPathWithinDirectory(executablePath, directory))
-                return true;
-        }
-
-        return false;
-    }
-
-    private static string[] GetSteamInstallDirectories()
+    private static string[] GetInstalledGameDirectories()
     {
         lock (CacheLock)
         {
-            if (DateTime.UtcNow < _nextSteamRefreshUtc)
-                return _steamInstallDirectories;
+            if (DateTime.UtcNow < _nextRefreshUtc)
+                return _installedGameDirectories;
 
-            var libraryRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string? steamRoot = null;
+            var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DiscoverSteam(directories);
+            DiscoverEpic(directories);
+            DiscoverRegistryGames(directories);
+            DiscoverKnownLauncherRoots(directories);
 
+            _installedGameDirectories = directories.ToArray();
+            _nextRefreshUtc = DateTime.UtcNow.AddMinutes(2);
+            return _installedGameDirectories;
+        }
+    }
+
+    private static void AddDirectory(HashSet<string> directories, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        try
+        {
+            string fullPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"')));
+            if (Directory.Exists(fullPath))
+                directories.Add(Path.TrimEndingDirectorySeparator(fullPath));
+        }
+        catch
+        {
+            // Invalid or inaccessible launcher metadata must not break game detection.
+        }
+    }
+
+    // Steam libraries: registry install path plus all library roots from libraryfolders.vdf.
+    private static void DiscoverSteam(HashSet<string> directories)
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            AddRoot(roots, key?.GetValue("SteamPath") as string);
+            AddRoot(roots, key?.GetValue("InstallPath") as string);
+        }
+        catch { }
+
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        if (!string.IsNullOrWhiteSpace(programFiles))
+            AddRoot(roots, Path.Combine(programFiles, "Steam"));
+
+        foreach (string root in roots.ToArray())
+        {
+            string libraryFile = Path.Combine(root, "steamapps", "libraryfolders.vdf");
             try
             {
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
-                steamRoot = key?.GetValue("SteamPath") as string
-                    ?? key?.GetValue("InstallPath") as string;
-            }
-            catch
-            {
-                // Steam may not be installed or its registry key may be inaccessible.
-            }
+                if (!File.Exists(libraryFile))
+                    continue;
 
-            if (!string.IsNullOrWhiteSpace(steamRoot))
-                libraryRoots.Add(steamRoot);
-
-            try
-            {
-                string? programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-                if (!string.IsNullOrWhiteSpace(programFiles))
-                    libraryRoots.Add(Path.Combine(programFiles, "Steam"));
+                string contents = File.ReadAllText(libraryFile);
+                foreach (Match match in Regex.Matches(
+                    contents, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
+                    AddRoot(roots, match.Groups[1].Value.Replace(@"\\", @"\"));
             }
             catch { }
+        }
 
-            var discoveredRoots = new HashSet<string>(libraryRoots, StringComparer.OrdinalIgnoreCase);
-            foreach (string root in libraryRoots.ToArray())
+        foreach (string root in roots)
+        {
+            string steamApps = Path.Combine(root, "steamapps");
+            try
             {
-                string libraryFile = Path.Combine(root, "steamapps", "libraryfolders.vdf");
-                try
-                {
-                    if (!File.Exists(libraryFile))
-                        continue;
+                if (!Directory.Exists(steamApps))
+                    continue;
 
-                    string contents = File.ReadAllText(libraryFile);
-                    foreach (Match match in Regex.Matches(contents, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
-                        discoveredRoots.Add(match.Groups[1].Value.Replace(@"\\", @"\"));
-                }
-                catch
+                foreach (string manifest in Directory.EnumerateFiles(
+                    steamApps, "appmanifest_*.acf", SearchOption.TopDirectoryOnly))
                 {
-                    // A broken library list must not disable known-game detection.
+                    try
+                    {
+                        string contents = File.ReadAllText(manifest);
+                        Match match = Regex.Match(
+                            contents, @"""installdir""\s+""([^""]+)""", RegexOptions.IgnoreCase);
+                        if (match.Success)
+                            AddDirectory(directories, Path.Combine(steamApps, "common", match.Groups[1].Value));
+                    }
+                    catch { }
                 }
             }
+            catch { }
+        }
+    }
 
-            var installDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string root in discoveredRoots)
+    // Epic Games Launcher stores one JSON .item manifest per installed title.
+    private static void DiscoverEpic(HashSet<string> directories)
+    {
+        string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (string.IsNullOrWhiteSpace(common))
+            return;
+
+        string manifests = Path.Combine(common, "Epic", "EpicGamesLauncher", "Data", "Manifests");
+        try
+        {
+            if (!Directory.Exists(manifests))
+                return;
+
+            foreach (string file in Directory.EnumerateFiles(manifests, "*.item", SearchOption.TopDirectoryOnly))
             {
-                string steamApps = Path.Combine(root, "steamapps");
                 try
                 {
-                    if (!Directory.Exists(steamApps))
+                    using JsonDocument document = JsonDocument.Parse(File.ReadAllText(file));
+                    if (document.RootElement.TryGetProperty("InstallLocation", out JsonElement location)
+                        && location.ValueKind == JsonValueKind.String)
+                        AddDirectory(directories, location.GetString());
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    // GOG, EA, Ubisoft and Blizzard expose installed-game paths through uninstall/game registry entries.
+    private static void DiscoverRegistryGames(HashSet<string> directories)
+    {
+        string[] subKeys =
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\GOG.com\Games",
+            @"SOFTWARE\WOW6432Node\GOG.com\Games",
+            @"SOFTWARE\Electronic Arts",
+            @"SOFTWARE\WOW6432Node\Electronic Arts",
+            @"SOFTWARE\Ubisoft",
+            @"SOFTWARE\WOW6432Node\Ubisoft",
+            @"SOFTWARE\Blizzard Entertainment"
+        };
+
+        RegistryKey[] hives = { Registry.LocalMachine, Registry.CurrentUser };
+        foreach (RegistryKey hive in hives)
+        {
+            foreach (string subKeyPath in subKeys)
+            {
+                try
+                {
+                    using RegistryKey? root = hive.OpenSubKey(subKeyPath);
+                    if (root is null)
                         continue;
 
-                    foreach (string manifest in Directory.EnumerateFiles(steamApps, "appmanifest_*.acf", SearchOption.TopDirectoryOnly))
+                    foreach (string childName in root.GetSubKeyNames())
                     {
                         try
                         {
-                            string contents = File.ReadAllText(manifest);
-                            Match match = Regex.Match(contents, @"""installdir""\s+""([^""]+)""", RegexOptions.IgnoreCase);
-                            if (!match.Success)
+                            using RegistryKey? child = root.OpenSubKey(childName);
+                            if (child is null)
                                 continue;
 
-                            string installDirectory = Path.Combine(steamApps, "common", match.Groups[1].Value);
-                            if (Directory.Exists(installDirectory))
-                                installDirectories.Add(Path.GetFullPath(installDirectory));
+                            string? publisher = child.GetValue("Publisher") as string;
+                            string? displayName = child.GetValue("DisplayName") as string;
+                            string? installLocation = child.GetValue("InstallLocation") as string;
+                            string? gameInstall = child.GetValue("Install Dir") as string
+                                ?? child.GetValue("InstallDir") as string
+                                ?? child.GetValue("InstallPath") as string;
+
+                            if (IsSupportedPublisher(publisher, displayName, subKeyPath))
+                                AddDirectory(directories, installLocation ?? gameInstall);
                         }
-                        catch
-                        {
-                            // Ignore an unreadable individual manifest and continue with other installed games.
-                        }
+                        catch { }
                     }
                 }
-                catch
-                {
-                    // Ignore unavailable libraries.
-                }
+                catch { }
             }
-
-            _steamInstallDirectories = installDirectories.ToArray();
-            _nextSteamRefreshUtc = DateTime.UtcNow.AddMinutes(2);
-            return _steamInstallDirectories;
         }
+    }
+
+    private static bool IsSupportedPublisher(string? publisher, string? displayName, string registryPath)
+    {
+        string value = (publisher ?? string.Empty) + " " + (displayName ?? string.Empty) + " " + registryPath;
+        return value.Contains("GOG", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Electronic Arts", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Ubisoft", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Blizzard", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Battle.net", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Common install roots catch games whose launcher does not publish a per-game manifest.
+    // These are only accepted when the foreground executable is actually inside the root.
+    private static void DiscoverKnownLauncherRoots(HashSet<string> directories)
+    {
+        string[] roots =
+        {
+            @"C:\Program Files\Epic Games",
+            @"C:\Program Files (x86)\Origin Games",
+            @"C:\Program Files\EA Games",
+            @"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games",
+            @"C:\Program Files\Ubisoft\Ubisoft Game Launcher\games",
+            @"C:\Program Files (x86)\Battle.net",
+            @"C:\XboxGames",
+            @"D:\XboxGames"
+        };
+
+        foreach (string root in roots)
+            AddDirectory(directories, root);
+
+        try
+        {
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            AddDirectory(directories, Path.Combine(userProfile, "GOG Games"));
+            AddDirectory(directories, Path.Combine(userProfile, "Games"));
+        }
+        catch { }
+    }
+
+    private static void AddRoot(HashSet<string> roots, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        try
+        {
+            string fullPath = Path.GetFullPath(path);
+            if (Directory.Exists(fullPath))
+                roots.Add(Path.TrimEndingDirectorySeparator(fullPath));
+        }
+        catch { }
     }
 }
