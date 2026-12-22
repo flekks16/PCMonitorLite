@@ -197,8 +197,9 @@ internal sealed class HardwareMonitorService
 
         // A partial hardware tree must not evict retry state for devices whose
         // parent collection could not be enumerated in this poll.
-        if(!enumerationIncomplete)
-            _retryPolicy.RetainOnly(hardware);
+        SafeEnumeration.RetainOnlyIfComplete(
+            _retryPolicy,
+            new SafeEnumerationResult<IHardware>(hardware,!enumerationIncomplete));
 
         var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
         foreach(var device in hardware)
