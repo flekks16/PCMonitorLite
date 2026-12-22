@@ -32,6 +32,39 @@ public sealed class TelemetryIdempotencyTests
     }
 
     [Fact]
+    public async Task InitializeAsync_AfterTemporaryOpenFailure_CanRecoverOnSameStoreInstance()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        Directory.CreateDirectory(databasePath);
+
+        await using var store = new SqliteTelemetryStore(databasePath);
+
+        await Assert.ThrowsAsync<SqliteException>(() => store.InitializeAsync());
+
+        Directory.Delete(databasePath);
+        await store.InitializeAsync();
+
+        var metric = new TelemetryMetricDefinition(
+            "recovery/test", "recovery/test", "Test", "Recovery metric", "unit");
+        await store.SaveBatchAsync(new[]
+        {
+            new TelemetryWrite(
+                metric,
+                new TelemetrySample(DateTimeOffset.UtcNow, 9, TelemetryValueStatus.Available),
+                Guid.NewGuid())
+        });
+
+        var samples = await store.ReadSamplesAsync(
+            metric.MetricId,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        Assert.Single(samples);
+        Assert.Equal(9, samples[0].Value);
+    }
+
+    [Fact]
     public async Task InitializeAsync_MigratesVersionOneDatabaseWithoutLosingHistory()
     {
         string directory = CreateTempDirectory();
