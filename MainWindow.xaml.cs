@@ -651,6 +651,7 @@ public partial class MainWindow : Window
             _selectedAdapterId=key?.GetValue("NetworkAdapterId") as string;
         }
         catch { _selectedAdapterId=null; }
+        _networkSelectionVersion++;
     }
 
     private void ApplyNetworkAdapterList(IReadOnlyList<NetworkAdapterOption> options)
