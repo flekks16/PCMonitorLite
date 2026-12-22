@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     private bool _netPrimed, _pingPending, _networkAdapterInitialized;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
-    private readonly Queue<double?> _fanHistory=new();
+    private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.OrdinalIgnoreCase);
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -121,13 +121,36 @@ public partial class MainWindow : Window
                 DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} GB ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} GB{Environment.NewLine}Общий объём: {driveTotal:0.0} GB{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
             }
             UpdateNetwork();
-            var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan&&x.Sensor.Value.HasValue&&float.IsFinite(x.Sensor.Value.Value)&&x.Sensor.Value.Value>=0).ToList();
-            var fans=fanSensors.Select(x=>$"{x.Sensor.Name}: {x.Sensor.Value:0} RPM").ToList();
-            FanInfo.Text=fans.Count>0?string.Join(" · ",fans.Take(3)):"Обороты не получены";
-            FanAvailability.Text=fans.Count>0?$"Доступно каналов: {fans.Count}. Отсутствие показаний не означает неисправность вентилятора.":"Датчик оборотов не предоставлен оборудованием или библиотекой; это не подтверждает неисправность вентилятора.";
-            _fanHistory.Enqueue(fanSensors.Count>0?fanSensors.Average(x=>(double)x.Sensor.Value!.Value):(double?)null);
-            while(_fanHistory.Count>90)_fanHistory.Dequeue();
-            DrawFanHistory();
+            var fanSensors=sensors.Where(x=>x.Sensor.SensorType==SensorType.Fan).ToList();
+            var currentFans=new Dictionary<string,(string Name,double? Rpm)>(StringComparer.OrdinalIgnoreCase);
+            foreach(var item in fanSensors)
+            {
+                string key=$"{item.Type}|{item.Sensor.Identifier}";
+                double? rpm=item.Sensor.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
+                currentFans[key]=($"{item.Type} · {item.Sensor.Name}",rpm);
+                if(!_fanChannels.ContainsKey(key))
+                {
+                    var view=new FanChannelView();
+                    FanChannelsPanel.Children.Add(view.Container);
+                    _fanChannels[key]=view;
+                }
+            }
+            foreach(var entry in _fanChannels)
+            {
+                bool available=currentFans.TryGetValue(entry.Key,out var current)&&current.Rpm.HasValue;
+                entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} RPM":$"{entry.Value.Name} · Н/Д";
+                entry.Value.History.Enqueue(available?current.Rpm:null);
+                while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
+                DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
+            }
+            if(_fanChannels.Count==0)
+            {
+                FanChannelsPanel.Children.Clear();
+                FanChannelsPanel.Children.Add(new TextBlock{Text="Обороты не получены",Foreground=(Brush)FindResource("MutedBrush"),TextWrapping=TextWrapping.Wrap});
+                FanAvailability.Text="Датчики оборотов не обнаружены. Это не доказывает неисправность вентиляторов.";
+            }
+            else
+                FanAvailability.Text=$"Отдельные каналы: {_fanChannels.Count}. Недоступные показания отображаются как Н/Д.";
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
@@ -337,9 +360,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DrawFanHistory()
+    private sealed class FanChannelView
     {
-        DrawMiniMetric(FanMiniHistory,_fanHistory.ToArray(),Brushes.MediumPurple);
+        public StackPanel Container { get; }=new();
+        public TextBlock Label { get; }=new(){Foreground=(Brush)Application.Current.MainWindow.FindResource("TextBrush"),FontSize=11,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)};
+        public Canvas Graph { get; }=new(){Height=22,Margin=new Thickness(0,1,0,3),ClipToBounds=true};
+        public Queue<double?> History { get; }=new();
+        public string Name { get; set; }="";
+        public FanChannelView()
+        {
+            Container.Children.Add(Label);
+            Container.Children.Add(Graph);
+        }
     }
 
     private static void DrawMiniMetric(Canvas canvas,double?[] values,Brush brush)
