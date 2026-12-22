@@ -1366,7 +1366,11 @@ public partial class MainWindow : Window
 
         try
         {
-            _computer.Close();
+            await Task.Run(() => _computer.Close()).WaitAsync(TimeSpan.FromMilliseconds(500));
+        }
+        catch(TimeoutException)
+        {
+            Debug.WriteLine("Hardware monitor shutdown exceeded its 500 ms budget; leaving final cleanup to process teardown.");
         }
         catch(Exception ex)
         {
