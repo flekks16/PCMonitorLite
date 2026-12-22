@@ -205,6 +205,7 @@ public partial class MainWindow : Window
 
             if(selected is null)
             {
+                _netPrimed=false;
                 NetDown.Text="↓ Н/Д"; NetUp.Text="↑ Н/Д";
                 _networkHistory.Enqueue((null,null));
             }
@@ -239,6 +240,7 @@ public partial class MainWindow : Window
         }
         catch
         {
+            _netPrimed=false;
             NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
             PingText.Text="Проверка сети временно недоступна";
             _networkHistory.Enqueue((null,null));
