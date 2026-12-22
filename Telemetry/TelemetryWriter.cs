@@ -179,7 +179,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
     private void PersistToSpool(IReadOnlyCollection<TelemetryWrite> batch)
     {
-        if (_spool is not null && _spool.TryEnqueue(batch, out string? error))
+        string? error = null;
+        if (_spool is not null && _spool.TryEnqueue(batch, out error))
             return;
 
         Interlocked.Add(ref _failedSampleCount, batch.Count);
