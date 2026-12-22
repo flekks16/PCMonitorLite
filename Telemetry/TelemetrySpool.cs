@@ -18,11 +18,13 @@ public sealed class TelemetrySpool
     public const int DefaultMaxPendingBatches = 4096;
 
     private readonly string _directory;
+    private readonly string _quarantineDirectory;
     private readonly long _maxPendingBytes;
     private readonly int _maxPendingBatches;
     private readonly object _sync = new();
     private readonly SortedDictionary<long, SpoolEntry> _pending = new();
     private long _pendingBytes;
+    private int _quarantinedBatchCount;
     private long _nextSequence = 1;
 
     public TelemetrySpool(
@@ -35,9 +37,12 @@ public sealed class TelemetrySpool
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPendingBatches, 1);
 
         _directory = Path.GetFullPath(directory);
+        _quarantineDirectory = Path.Combine(_directory, "Quarantine");
         _maxPendingBytes = maxPendingBytes;
         _maxPendingBatches = maxPendingBatches;
         Directory.CreateDirectory(_directory);
+        Directory.CreateDirectory(_quarantineDirectory);
+        _quarantinedBatchCount = Directory.EnumerateFiles(_quarantineDirectory, "*.corrupt").Count();
 
         foreach (string temporaryFile in Directory.EnumerateFiles(_directory, "*.tmp"))
         {
@@ -50,12 +55,18 @@ public sealed class TelemetrySpool
         {
             string name = Path.GetFileNameWithoutExtension(file);
             if (!long.TryParse(name, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out long sequence))
+                    System.Globalization.CultureInfo.InvariantCulture, out long sequence)
+                || sequence <= 0)
+            {
+                QuarantineFile(file, "invalid-sequence");
                 continue;
+            }
 
             long length = new FileInfo(file).Length;
             _pending[sequence] = new SpoolEntry(sequence, file, length);
             _pendingBytes += length;
+            if (sequence == long.MaxValue)
+                throw new InvalidDataException("Telemetry spool sequence reached its maximum supported value.");
             _nextSequence = Math.Max(_nextSequence, sequence + 1);
         }
     }
@@ -69,6 +80,13 @@ public sealed class TelemetrySpool
     {
         get { lock (_sync) return _pendingBytes; }
     }
+
+    public int QuarantinedBatchCount
+    {
+        get { lock (_sync) return _quarantinedBatchCount; }
+    }
+
+    public string QuarantineDirectory => _quarantineDirectory;
 
     public bool TryEnqueue(IReadOnlyCollection<TelemetryWrite> batch, out string? error)
     {
@@ -135,9 +153,33 @@ public sealed class TelemetrySpool
             return null;
 
         byte[] payload = await File.ReadAllBytesAsync(entry.Path, cancellationToken).ConfigureAwait(false);
-        var writes = JsonSerializer.Deserialize<TelemetryWrite[]>(payload);
-        if (writes is null || writes.Length == 0)
-            throw new InvalidDataException($"Telemetry spool batch {entry.Sequence} is empty or invalid.");
+        TelemetryWrite[]? writes;
+        try
+        {
+            writes = JsonSerializer.Deserialize<TelemetryWrite[]>(payload);
+            if (writes is null || writes.Length == 0
+                || writes.Any(write => write is null || write.Metric is null || write.Sample is null))
+            {
+                throw new InvalidDataException(
+                    $"Telemetry spool batch {entry.Sequence} is empty or contains incomplete records.");
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException)
+        {
+            lock (_sync)
+            {
+                if (_pending.TryGetValue(entry.Sequence, out var current)
+                    && string.Equals(current.Path, entry.Path, StringComparison.Ordinal))
+                {
+                    QuarantineEntry(current, ex.Message);
+                }
+            }
+
+            throw new TelemetrySpoolCorruptBatchException(
+                entry.Sequence,
+                "Telemetry spool batch was moved to quarantine because its contents are corrupt.",
+                ex);
+        }
 
         return new TelemetrySpoolBatch(entry.Sequence, entry.Path, entry.Length, writes);
     }
@@ -156,6 +198,34 @@ public sealed class TelemetrySpool
         }
     }
 
+    private void QuarantineEntry(SpoolEntry entry, string reason)
+    {
+        if (!_pending.ContainsKey(entry.Sequence))
+            return;
+
+        string destination = BuildQuarantinePath(entry.Sequence);
+        File.Move(entry.Path, destination);
+        _pending.Remove(entry.Sequence);
+        _pendingBytes = Math.Max(0, _pendingBytes - entry.Length);
+        _quarantinedBatchCount++;
+    }
+
+    private void QuarantineFile(string path, string reason)
+    {
+        string destination = BuildQuarantinePath(null);
+        File.Move(path, destination);
+        _quarantinedBatchCount++;
+    }
+
+    private string BuildQuarantinePath(long? sequence)
+    {
+        string prefix = sequence.HasValue
+            ? sequence.Value.ToString("D20", System.Globalization.CultureInfo.InvariantCulture)
+            : "unknown";
+        string suffix = Guid.NewGuid().ToString("N");
+        return Path.Combine(_quarantineDirectory, $"{prefix}-{suffix}.corrupt");
+    }
+
     private sealed record SpoolEntry(long Sequence, string Path, long Length);
 }
 
@@ -164,3 +234,17 @@ public sealed record TelemetrySpoolBatch(
     string Path,
     long Length,
     IReadOnlyList<TelemetryWrite> Writes);
+
+/// <summary>
+/// Indicates that a durable spool file was malformed and has been moved to quarantine.
+/// </summary>
+public sealed class TelemetrySpoolCorruptBatchException : InvalidDataException
+{
+    public TelemetrySpoolCorruptBatchException(long sequence, string message, Exception innerException)
+        : base(message, innerException)
+    {
+        Sequence = sequence;
+    }
+
+    public long Sequence { get; }
+}
