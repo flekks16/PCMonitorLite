@@ -56,7 +56,11 @@ public sealed class TelemetrySpool
             string name = Path.GetFileNameWithoutExtension(file);
             if (!long.TryParse(name, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out long sequence)
-                || sequence <= 0)
+                || sequence <= 0
+                || !string.Equals(
+                    name,
+                    sequence.ToString("D20", System.Globalization.CultureInfo.InvariantCulture),
+                    StringComparison.Ordinal))
             {
                 QuarantineFile(file);
                 continue;
