@@ -15,19 +15,19 @@ public static class GameProcessDetector
         // Steam / standalone titles
         "cs2", "rdr2", "GTA5", "Cyberpunk2077", "witcher3",
         // Riot
-        "VALORANT-Win64-Shipping", "VALORANT", "League of Legends",
-        "LeagueClient", "LeagueClientUx", "League of Runeterra",
-        // Epic / Fortnite
-        "FortniteClient-Win64-Shipping", "FortniteLauncher",
+        "VALORANT-Win64-Shipping", "League of Legends",
+        "League of Runeterra",
+        // Epic
+        "FortniteClient-Win64-Shipping",
         // Battle.net
-        "Wow", "WowClassic", "Overwatch", "Overwatch.exe", "Diablo IV",
-        "Diablo IV.exe", "Hearthstone", "StarCraft",
+        "Wow", "WowClassic", "Overwatch", "Diablo IV",
+        "Hearthstone", "StarCraft",
         // EA
-        "EADesktop", "FIFA", "FC24", "FC25", "FC26",
+        "FIFA", "FC24", "FC25", "FC26",
         // Ubisoft
         "RainbowSix", "RainbowSix_Vulkan", "FarCry6", "ACValhalla",
         // Xbox / Microsoft Store
-        "Game", "Minecraft.Windows"
+        "Minecraft.Windows"
     };
 
     private static readonly object CacheLock = new();
@@ -258,7 +258,9 @@ public static class GameProcessDetector
             || value.Contains("Electronic Arts", StringComparison.OrdinalIgnoreCase)
             || value.Contains("Ubisoft", StringComparison.OrdinalIgnoreCase)
             || value.Contains("Blizzard", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("Battle.net", StringComparison.OrdinalIgnoreCase);
+            || value.Contains("Battle.net", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Rockstar", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("Amazon Games", StringComparison.OrdinalIgnoreCase);
     }
 
     // Common install roots catch games whose launcher does not publish a per-game manifest.
@@ -279,6 +281,17 @@ public static class GameProcessDetector
 
         foreach (string root in roots)
             AddDirectory(directories, root);
+
+        // Xbox app allows selecting any drive for its XboxGames folder.
+        try
+        {
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                if (drive.IsReady)
+                    AddDirectory(directories, Path.Combine(drive.RootDirectory.FullName, "XboxGames"));
+            }
+        }
+        catch { }
 
         try
         {
