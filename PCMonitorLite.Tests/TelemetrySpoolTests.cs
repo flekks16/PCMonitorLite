@@ -64,6 +64,7 @@ public sealed class TelemetrySpoolTests
         await WaitUntilAsync(() => spool.PendingBatchCount == 1);
 
         store.FailWrites = false;
+        await Task.Delay(30);
         Assert.True(writer.TryEnqueueBatch(CreateBatch("second")));
         await WaitUntilAsync(() => store.SavedMetricIds.Count == 2);
         await writer.DisposeAsync();
@@ -104,7 +105,12 @@ public sealed class TelemetrySpoolTests
         private readonly List<string> _savedMetricIds = new();
         private readonly object _sync = new();
 
-        public bool FailWrites { get; set; }
+        private int _failWrites;
+        public bool FailWrites
+        {
+            get => Volatile.Read(ref _failWrites) != 0;
+            set => Volatile.Write(ref _failWrites, value ? 1 : 0);
+        }
         public IReadOnlyList<string> SavedMetricIds
         {
             get { lock (_sync) return _savedMetricIds.ToArray(); }
