@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private SqliteTelemetryStore? _telemetryStore;
     private TelemetryWriter? _telemetryWriter;
     private double? _currentNetworkDownKbps, _currentNetworkUpKbps;
@@ -252,7 +253,8 @@ public partial class MainWindow : Window
         if(writer is null)return;
 
         var timestamp=DateTimeOffset.UtcNow;
-        var batch=new List<TelemetryWrite>(sensors.Count+8);
+        var batch=new List<TelemetryWrite>(sensors.Count+_knownSensorMetrics.Count+12);
+        var seenSensorIds=new HashSet<string>(StringComparer.Ordinal);
 
         foreach(var item in sensors)
         {
@@ -261,13 +263,23 @@ public partial class MainWindow : Window
             bool available=raw.HasValue&&float.IsFinite(raw.Value);
             double? value=available?raw!.Value:null;
             var status=available?TelemetryValueStatus.Available:TelemetryValueStatus.TemporarilyUnavailable;
-            batch.Add(new TelemetryWrite(
-                new TelemetryMetricDefinition(
-                    metricId,metricId,item.Type.ToString(),item.Sensor.Name,GetTelemetryUnit(item.Sensor)),
-                new TelemetrySample(timestamp,value,status)));
+            var definition=new TelemetryMetricDefinition(
+                metricId,metricId,item.Type.ToString(),item.Sensor.Name,GetTelemetryUnit(item.Sensor));
+            _knownSensorMetrics[metricId]=definition;
+            seenSensorIds.Add(metricId);
+            batch.Add(new TelemetryWrite(definition,new TelemetrySample(timestamp,value,status)));
         }
 
-        AddFailedHardwareMetrics(batch,_computer.Hardware,failedHardware,false,timestamp);
+        AddFailedHardwareMetrics(batch,_computer.Hardware,failedHardware,false,timestamp,_knownSensorMetrics,seenSensorIds);
+
+        // A sensor known earlier in this session but absent from the current hardware
+        // enumeration is recorded explicitly instead of silently disappearing from history.
+        foreach(var entry in _knownSensorMetrics)
+        {
+            if(seenSensorIds.Contains(entry.Key))continue;
+            batch.Add(new TelemetryWrite(entry.Value,
+                new TelemetrySample(timestamp,null,TelemetryValueStatus.NotDetected)));
+        }
 
         AddSystemMetric(batch,"system/memory/used_gb","memory","Оперативная память · занято","GB",memoryAvailable?memoryUsedGb:null);
         AddSystemMetric(batch,"system/memory/available_gb","memory","Оперативная память · доступно","GB",memoryAvailable?memoryFreeGb:null);
@@ -315,7 +327,8 @@ public partial class MainWindow : Window
 
     private static void AddFailedHardwareMetrics(
         ICollection<TelemetryWrite> batch,IEnumerable<IHardware> hardware,
-        IReadOnlySet<IHardware> failedHardware,bool parentFailed,DateTimeOffset timestamp)
+        IReadOnlySet<IHardware> failedHardware,bool parentFailed,DateTimeOffset timestamp,
+        IDictionary<string,TelemetryMetricDefinition> knownMetrics,ISet<string> seenMetricIds)
     {
         foreach(var device in hardware)
         {
@@ -325,12 +338,15 @@ public partial class MainWindow : Window
                 foreach(var sensor in device.Sensors)
                 {
                     string metricId=sensor.Identifier.ToString();
-                    batch.Add(new TelemetryWrite(
-                        new TelemetryMetricDefinition(metricId,metricId,device.HardwareType.ToString(),sensor.Name,GetTelemetryUnit(sensor)),
+                    var definition=new TelemetryMetricDefinition(
+                        metricId,metricId,device.HardwareType.ToString(),sensor.Name,GetTelemetryUnit(sensor));
+                    knownMetrics[metricId]=definition;
+                    seenMetricIds.Add(metricId);
+                    batch.Add(new TelemetryWrite(definition,
                         new TelemetrySample(timestamp,null,TelemetryValueStatus.UpdateFailed)));
                 }
             }
-            AddFailedHardwareMetrics(batch,device.SubHardware,failedHardware,failed,timestamp);
+            AddFailedHardwareMetrics(batch,device.SubHardware,failed,timestamp,knownMetrics,seenMetricIds);
         }
     }
 
