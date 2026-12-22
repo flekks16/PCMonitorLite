@@ -1708,6 +1708,41 @@ public partial class MainWindow : Window
         if(megabytes.HasValue)return megabytes.Value/1024f;
         return Find(sensors,hardwareType,SensorType.Data,sensorName);
     }
+
+    private static HardwareSensorSnapshot? FindSensor(
+        IReadOnlyList<HardwareSensorSnapshot> sensors,
+        HardwareType hardwareType,
+        SensorType sensorType,
+        string? name=null)
+    {
+        HardwareSensorSnapshot? firstMatch=null;
+        foreach(var sensor in sensors)
+        {
+            if(sensor.HardwareType!=hardwareType
+                ||sensor.SensorType!=sensorType
+                ||sensor.UpdateFailed
+                ||!sensor.Value.HasValue
+                ||!float.IsFinite(sensor.Value.Value))
+                continue;
+            firstMatch??=sensor;
+            if(name is null||sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
+                return sensor;
+        }
+        return name is null?firstMatch:null;
+    }
+
+    private static HardwareSensorSnapshot? FindDataSensor(
+        IReadOnlyList<HardwareSensorSnapshot> sensors,
+        HardwareType hardwareType,
+        string sensorName)
+        =>FindSensor(sensors,hardwareType,SensorType.SmallData,sensorName)
+            ??FindSensor(sensors,hardwareType,SensorType.Data,sensorName);
+
+    private static float? GetDataInGb(HardwareSensorSnapshot? sensor)
+    {
+        if(sensor?.Value is not float value||!float.IsFinite(value))return null;
+        return sensor.SensorType==SensorType.SmallData?value/1024f:value;
+    }
     private static HardwareSensorSnapshot? FindSensorForMetricId(IReadOnlyList<HardwareSensorSnapshot> sensors,HardwareType hardwareType,SensorType sensorType,string? preferredName=null)
     {
         HardwareSensorSnapshot? firstMatch=null;
