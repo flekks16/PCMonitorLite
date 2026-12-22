@@ -72,6 +72,7 @@ public sealed class TelemetrySpoolTests
         Assert.Equal(new[] { "first", "second" }, store.SavedMetricIds);
         Assert.Equal(0, spool.PendingBatchCount);
         Assert.Equal(0, writer.FailedSampleCount);
+        Assert.All(store.SavedEventIds, eventId => Assert.NotEqual(Guid.Empty, eventId));
         Assert.Null(writer.LastError);
         await store.DisposeAsync();
     }
@@ -82,8 +83,7 @@ public sealed class TelemetrySpoolTests
         {
             new TelemetryWrite(
                 new TelemetryMetricDefinition(id, id, "Test", id, "unit"),
-                new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available),
-                Guid.NewGuid())
+                new TelemetrySample(DateTimeOffset.UtcNow, 1, TelemetryValueStatus.Available))
         };
     }
 
@@ -104,6 +104,7 @@ public sealed class TelemetrySpoolTests
     private sealed class SwitchableTelemetryStore : ITelemetryStore
     {
         private readonly List<string> _savedMetricIds = new();
+        private readonly List<Guid> _savedEventIds = new();
         private readonly object _sync = new();
 
         private int _failWrites;
@@ -116,6 +117,10 @@ public sealed class TelemetrySpoolTests
         {
             get { lock (_sync) return _savedMetricIds.ToArray(); }
         }
+        public IReadOnlyList<Guid> SavedEventIds
+        {
+            get { lock (_sync) return _savedEventIds.ToArray(); }
+        }
 
         public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -125,7 +130,10 @@ public sealed class TelemetrySpoolTests
                 throw new IOException("Simulated temporary database outage.");
 
             lock (_sync)
+            {
                 _savedMetricIds.AddRange(batch.Select(item => item.Metric.MetricId));
+                _savedEventIds.AddRange(batch.Select(item => item.EventId));
+            }
             return Task.CompletedTask;
         }
 
