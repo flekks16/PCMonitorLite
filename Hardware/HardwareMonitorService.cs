@@ -163,20 +163,37 @@ internal sealed class HardwareMonitorService
             {
                 try
                 {
-                    float? value=failed?null:sensor.Value;
+                    string metricId=sensor.Identifier.ToString();
+                    string sensorName=sensor.Name;
+                    SensorType sensorType=sensor.SensorType;
+                    float? value=null;
+                    bool sensorUpdateFailed=failed;
+                    if(!failed)
+                    {
+                        try
+                        {
+                            value=sensor.Value;
+                        }
+                        catch(Exception ex)
+                        {
+                            sensorUpdateFailed=true;
+                            Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
+                        }
+                    }
+
                     destination.Add(new HardwareSensorSnapshot(
-                        sensor.Identifier.ToString(),
+                        metricId,
                         device.HardwareType,
                         device.Name,
-                        sensor.Name,
-                        sensor.SensorType,
-                        GetUnit(sensor.SensorType),
+                        sensorName,
+                        sensorType,
+                        GetUnit(sensorType),
                         value,
-                        failed));
+                        sensorUpdateFailed));
                 }
                 catch(Exception ex)
                 {
-                    Debug.WriteLine($"Hardware sensor snapshot failed for {device.HardwareType} '{device.Name}': {ex}");
+                    Debug.WriteLine($"Hardware sensor metadata snapshot failed for {device.HardwareType} '{device.Name}': {ex}");
                 }
             }
 
