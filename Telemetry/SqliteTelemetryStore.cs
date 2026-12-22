@@ -112,7 +112,8 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            await LoadLatestSampleStatesAsync(connection, cancellationToken).ConfigureAwait(false);
+            ReplaceLatestSampleStates(
+                await ReadLatestSampleStatesAsync(connection, cancellationToken).ConfigureAwait(false));
             _initialized = true;
         }
         finally
@@ -322,16 +323,24 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         {
             ThrowIfDisposed();
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
+            command.Transaction = (SqliteTransaction)transaction;
             command.CommandText = "DELETE FROM TelemetrySamples WHERE TimestampUtcMs < $cutoff;";
             command.Parameters.AddWithValue("$cutoff", cutoffUtc.ToUniversalTime().ToUnixTimeMilliseconds());
             int deletedSamples = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
-            // Retention can remove the last sample for a metric. Rebuild the in-memory
-            // latest-state cache so deleted metrics do not remain rooted indefinitely and
-            // a later unavailable heartbeat is not suppressed by a state that no longer exists.
+            // Keep the database deletion and its in-memory cache refresh atomic. If reading
+            // the surviving latest states fails, the transaction rolls back and the cache
+            // remains aligned with the database.
+            Dictionary<string, LatestSampleState>? refreshedStates = null;
             if (deletedSamples > 0)
-                await LoadLatestSampleStatesAsync(connection, cancellationToken).ConfigureAwait(false);
+                refreshedStates = await ReadLatestSampleStatesAsync(
+                    connection, cancellationToken, (SqliteTransaction)transaction).ConfigureAwait(false);
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            if (refreshedStates is not null)
+                ReplaceLatestSampleStates(refreshedStates);
 
             return deletedSamples;
         }
@@ -341,11 +350,13 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         }
     }
 
-    private async Task LoadLatestSampleStatesAsync(
+    private async Task<Dictionary<string, LatestSampleState>> ReadLatestSampleStatesAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SqliteTransaction? transaction = null)
     {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             SELECT sample.MetricId, sample.TimestampUtcMs, sample.Status
             FROM TelemetrySamples AS sample
@@ -372,6 +383,12 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                 reader.GetInt64(1));
         }
 
+        return restored;
+    }
+
+    private void ReplaceLatestSampleStates(
+        IReadOnlyDictionary<string, LatestSampleState> restored)
+    {
         _latestSampleStates.Clear();
         foreach (var entry in restored)
             _latestSampleStates.Add(entry.Key, entry.Value);
