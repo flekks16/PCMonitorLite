@@ -131,8 +131,8 @@ public partial class MainWindow : Window
             float? gpuT=Find(sensors,HardwareType.GpuNvidia,SensorType.Temperature)??Find(sensors,HardwareType.GpuAmd,SensorType.Temperature);
             float? gpuL=Find(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")??Find(sensors,HardwareType.GpuAmd,SensorType.Load);
             float? gpuF=Find(sensors,HardwareType.GpuNvidia,SensorType.Clock)??Find(sensors,HardwareType.GpuAmd,SensorType.Clock);
-            float? vram=Find(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Used")??Find(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Used");
-            float? vramTotal=Find(sensors,HardwareType.GpuNvidia,SensorType.SmallData,"GPU Memory Total")??Find(sensors,HardwareType.GpuNvidia,SensorType.Data,"GPU Memory Total");
+            float? vram=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Used");
+            float? vramTotal=FindDataInGb(sensors,HardwareType.GpuNvidia,"GPU Memory Total");
             float? gpuP=Find(sensors,HardwareType.GpuNvidia,SensorType.Power)??Find(sensors,HardwareType.GpuAmd,SensorType.Power);
             float? diskT=Find(sensors,HardwareType.Storage,SensorType.Temperature);
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
@@ -147,15 +147,15 @@ public partial class MainWindow : Window
             if(gpuL.HasValue) GpuLoadBar.Value=Math.Clamp(gpuL.Value,0,100);
             VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
             double ramPercent=memoryAvailable?Math.Clamp(used/total*100,0,100):0;
-            RamUsed.Text=memoryAvailable?$"{used:0.0} / {total:0.0} GB":"Н/Д";
-            RamPercent.Text=memoryAvailable?$"Использование {ramPercent:0}% · доступно {free:0.0} GB":"Сведения об оперативной памяти недоступны";
+            RamUsed.Text=memoryAvailable?$"{used:0.0} / {total:0.0} ГБ":"Н/Д";
+            RamPercent.Text=memoryAvailable?$"Использование {ramPercent:0}% · доступно {free:0.0} ГБ":"Сведения об оперативной памяти недоступны";
             RamUsageBar.Visibility=memoryAvailable?Visibility.Visible:Visibility.Collapsed;
             if(memoryAvailable)RamUsageBar.Value=ramPercent;
-            RamExtra.Text=memoryAvailable?$"Физическая память: {total:0.0} GB{Environment.NewLine}Занято: {used:0.0} GB{Environment.NewLine}Доступно: {free:0.0} GB{Environment.NewLine}Загрузка: {ramPercent:0}%":"Windows не предоставила сведения об оперативной памяти. Значения не подменяются нулями.";
+            RamExtra.Text=memoryAvailable?$"Физическая память: {total:0.0} ГБ{Environment.NewLine}Занято: {used:0.0} ГБ{Environment.NewLine}Доступно: {free:0.0} ГБ{Environment.NewLine}Загрузка: {ramPercent:0}%":"Windows не предоставила сведения об оперативной памяти. Значения не подменяются нулями.";
             double commitTotal=memoryAvailable?mem.ullTotalPageFile/1073741824d:0, commitFree=memoryAvailable?mem.ullAvailPageFile/1073741824d:0, commitUsed=memoryAvailable?Math.Max(0,commitTotal-commitFree):0;
             double commitPercent=commitTotal>0?Math.Clamp(commitUsed/commitTotal*100,0,100):0;
-            VirtualMemoryUsed.Text=commitTotal>0?$"{commitUsed:0.0} / {commitTotal:0.0} GB":"Н/Д";
-            VirtualMemoryPercent.Text=commitTotal>0?$"Выделено {commitPercent:0}% · лимит доступен {commitFree:0.0} GB":"Сведения о виртуальной памяти недоступны";
+            VirtualMemoryUsed.Text=commitTotal>0?$"{commitUsed:0.0} / {commitTotal:0.0} ГБ":"Н/Д";
+            VirtualMemoryPercent.Text=commitTotal>0?$"Выделено {commitPercent:0}% · лимит доступен {commitFree:0.0} ГБ":"Сведения о виртуальной памяти недоступны";
             VirtualMemoryBar.Visibility=commitTotal>0?Visibility.Visible:Visibility.Collapsed;
             if(commitTotal>0)VirtualMemoryBar.Value=commitPercent;
             DiskTemp.Text=FmtTemp(diskT);
@@ -169,11 +169,11 @@ public partial class MainWindow : Window
             {
                 double driveTotal=drive.TotalSize/1073741824d, driveFree=drive.AvailableFreeSpace/1073741824d;
                 double driveUsed=Math.Max(0,driveTotal-driveFree), drivePercent=driveTotal>0?Math.Clamp(driveUsed/driveTotal*100,0,100):0;
-                DiskInfo.Text=$"{drive.Name} · занято {driveUsed:0.0} / {driveTotal:0.0} GB · свободно {driveFree:0.0} GB";
+                DiskInfo.Text=$"{drive.Name} · занято {driveUsed:0.0} / {driveTotal:0.0} ГБ · свободно {driveFree:0.0} ГБ";
                 DiskUsageBar.Visibility=Visibility.Visible; DiskUsageBar.Value=drivePercent;
                 var wearSensor=sensors.FirstOrDefault(s=>s.Type==HardwareType.Storage&&s.Sensor.Name.Contains("Percentage Used",StringComparison.OrdinalIgnoreCase)&&s.Sensor.Value.HasValue).Sensor;
                 DiskWear.Text=wearSensor?.Value is float wear?$"Износ ресурса: {wear:0}% использовано":"Износ ресурса: датчик недоступен";
-                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} GB ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} GB{Environment.NewLine}Общий объём: {driveTotal:0.0} GB{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
+                DiskExtra.Text=$"Логический том: {drive.Name}{Environment.NewLine}Занято: {driveUsed:0.0} ГБ ({drivePercent:0}%){Environment.NewLine}Свободно: {driveFree:0.0} ГБ{Environment.NewLine}Общий объём: {driveTotal:0.0} ГБ{Environment.NewLine}Температура физического накопителя: {FmtTemp(diskT)}{Environment.NewLine}Износ ресурса: {(wearSensor?.Value is float w?$"{w:0}% использовано":"нет достоверного датчика")}";
             }
             UpdateNetwork();
             EnqueueTelemetrySnapshot(sensors,visitor.FailedHardware,memoryAvailable,used,free,total,commitUsed,commitFree,commitTotal);
@@ -201,7 +201,7 @@ public partial class MainWindow : Window
             {
                 bool present=currentFans.TryGetValue(entry.Key,out var current);
                 bool available=present&&current.Rpm.HasValue;
-                entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} RPM":present?$"{current.Name}: Н/Д":$"{entry.Value.Name} · Н/Д";
+                entry.Value.Label.Text=available?$"{current.Name}: {current.Rpm:0} об/мин":present?$"{current.Name}: Н/Д":$"{entry.Value.Name} · Н/Д";
                 entry.Value.History.Enqueue(available?current.Rpm:null);
                 while(entry.Value.History.Count>90)entry.Value.History.Dequeue();
                 DrawMiniMetric(entry.Value.Graph,entry.Value.History.ToArray(),Brushes.MediumPurple);
@@ -242,7 +242,7 @@ public partial class MainWindow : Window
             PowerInfo.Text=$"Мощность CPU {FmtPower(cpuP)} · GPU {FmtPower(gpuP)}";
             var throttle=sensors.Any(x=>x.Sensor.SensorType==SensorType.Control&&x.Sensor.Name.Contains("thrott",StringComparison.OrdinalIgnoreCase)&&x.Sensor.Value>0); ThrottleInfo.Text=throttle?"Обнаружен активный индикатор ограничения": "Троттлинг: отдельный датчик не предоставлен";
             _history.Enqueue((DateTime.Now,cpuL,gpuL,cpuT,gpuT)); while(_history.Count>900) _history.Dequeue(); DrawHistory(); DrawMiniHistories();
-            _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0}G":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
+            _overlay?.SetValues(FmtTemp(cpuT),Fmt(cpuL),FmtTemp(gpuT),Fmt(gpuL),memoryAvailable?$"{used:0.0} ГБ":"Н/Д",vram.HasValue?FmtData(vram):"Н/Д");
             if(GameOnlyCheck.IsChecked==true)
             {
                 bool gameRunning=IsGameRunning();
@@ -661,8 +661,8 @@ public partial class MainWindow : Window
                 string unit=x.Sensor.SensorType switch
                 {
                     SensorType.Temperature=>"°C",
-                    SensorType.Clock=>"MHz",
-                    SensorType.Power=>"W",
+                    SensorType.Clock=>"МГц",
+                    SensorType.Power=>"Вт",
                     _=>string.Empty
                 };
                 return $"{x.Sensor.Name}: {x.Sensor.Value:0.0} {unit}";
@@ -759,8 +759,16 @@ public partial class MainWindow : Window
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
     private void Capture_Changed(object s,RoutedEventArgs e){ _overlay?.SetCaptureExclusion(HideCaptureCheck.IsChecked==true); }
     private static IEnumerable<(HardwareType Type,ISensor Sensor)> EnumerateSensors(IEnumerable<IHardware> list,IReadOnlySet<IHardware> failed){foreach(var hw in list){if(failed.Contains(hw))continue;foreach(var s in hw.Sensors)yield return(hw.HardwareType,s);foreach(var sub in EnumerateSensors(hw.SubHardware,failed))yield return sub;}}
+    private static float? FindDataInGb(List<(HardwareType Type,ISensor Sensor)> sensors,HardwareType hardwareType,string sensorName)
+    {
+        // LibreHardwareMonitor SmallData sensors report MB, while Data sensors report GB.
+        // Normalize both paths to GB before the dashboard and overlay format the value.
+        float? megabytes=Find(sensors,hardwareType,SensorType.SmallData,sensorName);
+        if(megabytes.HasValue)return megabytes.Value/1024f;
+        return Find(sensors,hardwareType,SensorType.Data,sensorName);
+    }
     private static float? Find(List<(HardwareType Type,ISensor Sensor)> s,HardwareType t,SensorType st,string? name=null){var a=s.Where(x=>x.Type==t&&x.Sensor.SensorType==st&&x.Sensor.Value.HasValue).ToList();if(name!=null){var m=a.FirstOrDefault(x=>x.Sensor.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(m.Sensor!=null)return m.Sensor.Value;}return a.FirstOrDefault().Sensor?.Value;}
-    private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} GHz":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} W":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} GB":"Н/Д";
+    private static string Fmt(float? x)=>x.HasValue?$"{x:0}%":"Н/Д"; private static string FmtTemp(float? x)=>x.HasValue?$"{x:0}°C":"Н/Д"; private static string FmtClock(float? x)=>x.HasValue?$"{x/1000:0.00} ГГц":"Н/Д"; private static string FmtPower(float? x)=>x.HasValue?$"{x:0.0} Вт":"Н/Д"; private static string FmtData(float? x)=>x.HasValue?$"{x:0.0} ГБ":"Н/Д";
     protected override async void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
