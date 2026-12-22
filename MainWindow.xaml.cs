@@ -208,7 +208,9 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             _telemetryInitializationError=ex.Message;
-            if(store is not null && !cancellationToken.IsCancellationRequested)
+            // The local variable still owns the store until it is transferred to the
+            // window. Dispose it on every failure path, including cancellation during shutdown.
+            if(store is not null)
             {
                 try { await store.DisposeAsync(); }
                 catch(Exception disposeError) { Debug.WriteLine("Telemetry initialization cleanup failed: "+disposeError); }
