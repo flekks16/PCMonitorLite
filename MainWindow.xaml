@@ -283,7 +283,7 @@
                         </WrapPanel>
                         <TextBlock Text="Прозрачность оверлея" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,4"/>
                         <Slider x:Name="OpacitySlider" Minimum="35" Maximum="100" Value="88" Width="260" HorizontalAlignment="Left" ValueChanged="Opacity_Changed"/>
-                        <TextBlock Text="F10 — показать или скрыть игровой оверлей. Данные не отправляются в интернет." Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="F10 — показать или скрыть игровой оверлей. Телеметрия не отправляется на сервер; выполняются только проверки ping." Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
             </StackPanel>
