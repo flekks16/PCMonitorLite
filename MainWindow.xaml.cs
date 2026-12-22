@@ -128,7 +128,8 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(dataDirectory);
             try
             {
-                spool=new TelemetrySpool(System.IO.Path.Combine(applicationDirectory,"Spool"));
+                string spoolDirectory=System.IO.Path.Combine(applicationDirectory,"Spool");
+                spool=await Task.Run(()=>new TelemetrySpool(spoolDirectory),cancellationToken);
             }
             catch(Exception spoolError)
             {
@@ -237,7 +238,10 @@ public partial class MainWindow : Window
                     string applicationDirectory=System.IO.Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                         "flekks");
-                    var recoveredSpool=new TelemetrySpool(System.IO.Path.Combine(applicationDirectory,"Spool"));
+                    string spoolDirectory=System.IO.Path.Combine(applicationDirectory,"Spool");
+                    var recoveredSpool=await Task.Run(
+                        ()=>new TelemetrySpool(spoolDirectory),
+                        _shutdownCancellation.Token);
                     if(writer.TryAttachSpool(recoveredSpool))
                     {
                         _telemetrySpool=recoveredSpool;
