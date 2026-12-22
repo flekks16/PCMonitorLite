@@ -32,7 +32,6 @@ public sealed class SqliteTelemetryStoreTests
         Assert.Null(samples[1].Value);
         Assert.Equal(TelemetryValueStatus.TemporarilyUnavailable, samples[1].Status);
         Assert.Equal(firstTime.ToUnixTimeMilliseconds(), samples[0].TimestampUtc.ToUnixTimeMilliseconds());
-        Directory.Delete(directory, recursive: true);
     }
 
     [Fact]
@@ -59,7 +58,6 @@ public sealed class SqliteTelemetryStoreTests
         Assert.Equal(1, deleted);
         Assert.Single(remaining);
         Assert.Equal(5, remaining[0].Value);
-        Directory.Delete(directory, recursive: true);
     }
 
     [Fact]
@@ -81,7 +79,6 @@ public sealed class SqliteTelemetryStoreTests
         await Assert.ThrowsAsync<ArgumentException>(() => store.SaveBatchAsync(batch));
         var samples = await store.ReadSamplesAsync(metric.MetricId, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
         Assert.Empty(samples);
-        Directory.Delete(directory, recursive: true);
     }
 
     private static string CreateTempDirectory()
