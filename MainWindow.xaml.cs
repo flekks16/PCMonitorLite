@@ -388,16 +388,22 @@ public partial class MainWindow : Window
         return sensor.SensorType.ToString() switch
         {
             "Temperature"=>"°C",
-            "Load" or "Control"=>"%",
-            "Clock" or "Frequency"=>"MHz",
+            "Load" or "Control" or "Level" or "Humidity"=>"%",
+            "Clock"=>"MHz",
+            "Frequency"=>"Hz",
             "Power"=>"W",
             "Fan"=>"RPM",
             "Voltage"=>"V",
             "Current"=>"A",
+            "Flow"=>"L/h",
+            "Factor"=>"1",
             "Data"=>"GB",
             "SmallData"=>"MB",
-            "Throughput"=>"MB/s",
-            "Humidity"=>"%",
+            "Throughput"=>"B/s",
+            "TimeSpan"=>"s",
+            "Energy"=>"mWh",
+            "Noise"=>"dBA",
+            "Conductivity"=>"µS/cm",
             _=>""
         };
     }
