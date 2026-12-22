@@ -175,13 +175,12 @@ public partial class MainWindow : Window
     {
         try {
             var visitor=new UpdateVisitor(); _computer.Accept(visitor); var sensors=EnumerateSensors(_computer.Hardware,visitor.FailedHardware).ToList();
-            var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
-                ??FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load);
+            // Persistent CPU/GPU graphs must use the aggregate/core sensor by its exact display name.
+            // Never silently substitute a per-core or unrelated load sensor.
+            var cpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
             if(cpuLoadSensor is not null)_cpuLoadMetricId=cpuLoadSensor.Identifier.ToString();
             var gpuLoadSensor=FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load,"GPU Core")
-                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core")
-                ??FindSensorForMetricId(sensors,HardwareType.GpuNvidia,SensorType.Load)
-                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load);
+                ??FindSensorForMetricId(sensors,HardwareType.GpuAmd,SensorType.Load,"GPU Core");
             if(gpuLoadSensor is not null)_gpuLoadMetricId=gpuLoadSensor.Identifier.ToString();
             float? cpuT=Find(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")??Find(sensors,HardwareType.Cpu,SensorType.Temperature);
             float? cpuL=Find(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")??Find(sensors,HardwareType.Cpu,SensorType.Load);
@@ -781,8 +780,7 @@ public partial class MainWindow : Window
             .Where(x=>string.Equals(x.Component,hardwareType.ToString(),StringComparison.Ordinal)
                 &&string.Equals(x.Unit,"%",StringComparison.Ordinal))
             .ToList();
-        return candidates.FirstOrDefault(x=>string.Equals(x.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))?.MetricId
-            ??candidates.FirstOrDefault(x=>x.MetricId.Contains("/load",StringComparison.OrdinalIgnoreCase))?.MetricId;
+        return candidates.FirstOrDefault(x=>string.Equals(x.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))?.MetricId;
     }
 
     private async Task RefreshPersistentHistoryAsync()
