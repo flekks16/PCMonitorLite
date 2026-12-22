@@ -271,7 +271,7 @@ public sealed class TelemetrySpool
 
     private static bool IsValidWrite(TelemetryWrite? write)
     {
-        if (write?.Metric is null || write.Sample is null)
+        if (write?.Metric is null || write.Sample is null || write.EventId == Guid.Empty)
             return false;
 
         var metric = write.Metric;
