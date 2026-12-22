@@ -192,7 +192,8 @@ internal sealed class HardwareMonitorService
     {
         var computer=_computer??throw new InvalidOperationException("Hardware monitor is not initialized.");
         bool enumerationIncomplete=false;
-        var hardware=EnumerateHardwareSnapshot(computer.Hardware,ref enumerationIncomplete);
+        var parentByHardware=new Dictionary<IHardware,IHardware?>(ReferenceEqualityComparer.Instance);
+        var hardware=EnumerateHardwareSnapshot(computer.Hardware,null,parentByHardware,ref enumerationIncomplete);
 
         // A partial hardware tree must not evict retry state for devices whose
         // parent collection could not be enumerated in this poll.
@@ -201,7 +202,13 @@ internal sealed class HardwareMonitorService
 
         var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
         foreach(var device in hardware)
-            visitor.VisitHardware(device);
+        {
+            IHardware? parent=parentByHardware[device];
+            if(parent is not null&&visitor.FailedHardware.Contains(parent))
+                visitor.MarkFailed(device);
+            else
+                visitor.VisitHardware(device);
+        }
 
         var sensors=new List<HardwareSensorSnapshot>();
         CollectSensors(hardware,visitor.FailedHardware,sensors,ref enumerationIncomplete);
@@ -220,6 +227,8 @@ internal sealed class HardwareMonitorService
 
     private static List<IHardware> EnumerateHardwareSnapshot(
         IEnumerable<IHardware> hardware,
+        IHardware? parent,
+        IDictionary<IHardware,IHardware?> parentByHardware,
         ref bool enumerationIncomplete)
     {
         var result=new List<IHardware>();
@@ -228,9 +237,14 @@ internal sealed class HardwareMonitorService
             foreach(var device in hardware)
             {
                 result.Add(device);
+                parentByHardware[device]=parent;
                 try
                 {
-                    result.AddRange(EnumerateHardwareSnapshot(device.SubHardware,ref enumerationIncomplete));
+                    result.AddRange(EnumerateHardwareSnapshot(
+                        device.SubHardware,
+                        device,
+                        parentByHardware,
+                        ref enumerationIncomplete));
                 }
                 catch(Exception ex)
                 {
@@ -345,6 +359,8 @@ internal sealed class UpdateVisitor:IVisitor
 
     public HashSet<IHardware> FailedHardware { get; }=new(ReferenceEqualityComparer.Instance);
     public void VisitComputer(IComputer computer)=>computer.Traverse(this);
+
+    public void MarkFailed(IHardware hardware)=>FailedHardware.Add(hardware);
 
     // Hardware tree traversal is performed from the safely materialized snapshot.
     // This method updates one device only and never enumerates child collections.
