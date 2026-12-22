@@ -1210,12 +1210,28 @@ public partial class MainWindow : Window
             var h=new WindowInteropHelper(this).Handle;
             if(h!=IntPtr.Zero)UnregisterHotKey(h,HotkeyId);
             _source?.RemoveHook(WndProc);
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Hotkey shutdown failed: "+ex);
+        }
+
+        try
+        {
             _computer.Close();
+        }
+        catch(Exception ex)
+        {
+            Debug.WriteLine("Hardware monitor shutdown failed: "+ex);
+        }
+
+        try
+        {
             _overlay?.Close();
         }
         catch(Exception ex)
         {
-            Debug.WriteLine("Hardware or overlay shutdown failed: "+ex);
+            Debug.WriteLine("Overlay shutdown failed: "+ex);
         }
 
         try
