@@ -58,7 +58,7 @@ public sealed class TelemetrySpool
                     System.Globalization.CultureInfo.InvariantCulture, out long sequence)
                 || sequence <= 0)
             {
-                QuarantineFile(file, "invalid-sequence");
+                QuarantineFile(file);
                 continue;
             }
 
@@ -171,7 +171,7 @@ public sealed class TelemetrySpool
                 if (_pending.TryGetValue(entry.Sequence, out var current)
                     && string.Equals(current.Path, entry.Path, StringComparison.Ordinal))
                 {
-                    QuarantineEntry(current, ex.Message);
+                    QuarantineEntry(current);
                 }
             }
 
@@ -198,7 +198,7 @@ public sealed class TelemetrySpool
         }
     }
 
-    private void QuarantineEntry(SpoolEntry entry, string reason)
+    private void QuarantineEntry(SpoolEntry entry)
     {
         if (!_pending.ContainsKey(entry.Sequence))
             return;
@@ -210,7 +210,7 @@ public sealed class TelemetrySpool
         _quarantinedBatchCount++;
     }
 
-    private void QuarantineFile(string path, string reason)
+    private void QuarantineFile(string path)
     {
         string destination = BuildQuarantinePath(null);
         File.Move(path, destination);
@@ -238,7 +238,7 @@ public sealed record TelemetrySpoolBatch(
 /// <summary>
 /// Indicates that a durable spool file was malformed and has been moved to quarantine.
 /// </summary>
-public sealed class TelemetrySpoolCorruptBatchException : InvalidDataException
+public sealed class TelemetrySpoolCorruptBatchException : IOException
 {
     public TelemetrySpoolCorruptBatchException(long sequence, string message, Exception innerException)
         : base(message, innerException)
