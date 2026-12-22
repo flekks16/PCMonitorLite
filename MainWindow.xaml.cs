@@ -134,7 +134,8 @@ public partial class MainWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "flekks");
             string dataDirectory=System.IO.Path.Combine(applicationDirectory,"Data");
-            Directory.CreateDirectory(dataDirectory);
+            // Directory creation can touch a slow or unavailable disk; never perform it on the WPF dispatcher.
+            await Task.Run(()=>Directory.CreateDirectory(dataDirectory),cancellationToken);
             try
             {
                 string spoolDirectory=System.IO.Path.Combine(applicationDirectory,"Spool");
@@ -147,7 +148,8 @@ public partial class MainWindow : Window
             }
 
             string databasePath=System.IO.Path.Combine(dataDirectory,"flekks.db");
-            store=new SqliteTelemetryStore(databasePath);
+            // The store constructor also ensures its parent directory exists, so construct it off the UI thread.
+            store=await Task.Run(()=>new SqliteTelemetryStore(databasePath),cancellationToken);
             bool storeReady=false;
             try
             {
