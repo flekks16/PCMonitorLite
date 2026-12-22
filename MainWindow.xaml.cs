@@ -997,7 +997,32 @@ public partial class MainWindow : Window
             if(!canvas.Children.Contains(segment))canvas.Children.Add(segment);
         }
     }
-    private bool IsGameRunning() { string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"}; try{return Process.GetProcesses().Any(p=>names.Contains(p.ProcessName,StringComparer.OrdinalIgnoreCase));}catch{return false;} }
+    private bool IsGameRunning()
+    {
+        string[] names={"cs2","rdr2","GTA5","Cyberpunk2077","witcher3","VALORANT-Win64-Shipping","FortniteClient-Win64-Shipping"};
+        Process[] processes;
+        try { processes=Process.GetProcesses(); }
+        catch { return false; }
+
+        try
+        {
+            foreach(var process in processes)
+            {
+                try
+                {
+                    if(names.Contains(process.ProcessName,StringComparer.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach(var process in processes)
+                process.Dispose();
+        }
+    }
     private void AutoStart_Changed(object s,RoutedEventArgs e) { if(_changing)return; try { using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true); if(key is null)return; if(AutoStartCheck.IsChecked==true) key.SetValue("PCMonitorLite",$"\"{Environment.ProcessPath}\""); else key.DeleteValue("PCMonitorLite",false); } catch(Exception ex){StatusText.Text="Не удалось изменить автозапуск: "+ex.Message;} }
     private bool IsAutoStartEnabled(){try{using var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");return k?.GetValue("PCMonitorLite") is not null;}catch{return false;}}
     private void Opacity_Changed(object s,RoutedPropertyChangedEventArgs<double> e){_overlay?.SetOpacity(e.NewValue/100d);}
