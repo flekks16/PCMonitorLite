@@ -35,7 +35,7 @@ public static class GameProcessDetector
             && IsInsideKnownSteamGame(executablePath);
     }
 
-    internal static bool IsPathWithinDirectory(string path, string directory)
+    public static bool IsPathWithinDirectory(string path, string directory)
     {
         if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(directory))
             return false;
