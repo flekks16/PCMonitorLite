@@ -216,7 +216,11 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
                     : item.EventId.ToString("N");
                 int insertedSamples = await sampleCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 if (insertedSamples > 0)
-                    pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
+                {
+                    bool advancesLatestState = !hasLatest || timestampUtcMs >= latest.TimestampUtcMs;
+                    if (advancesLatestState)
+                        pendingStates[metricId] = new LatestSampleState(item.Sample.Status, timestampUtcMs);
+                }
             }
 
             transaction.Commit();
@@ -338,11 +342,18 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
         command.CommandText = """
             SELECT sample.MetricId, sample.TimestampUtcMs, sample.Status
             FROM TelemetrySamples AS sample
-            INNER JOIN (
-                SELECT MetricId, MAX(SampleId) AS LatestSampleId
-                FROM TelemetrySamples
-                GROUP BY MetricId
-            ) AS latest ON latest.LatestSampleId = sample.SampleId;
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM TelemetrySamples AS newer
+                WHERE newer.MetricId = sample.MetricId
+                    AND (
+                        newer.TimestampUtcMs > sample.TimestampUtcMs
+                        OR (
+                            newer.TimestampUtcMs = sample.TimestampUtcMs
+                            AND newer.SampleId > sample.SampleId
+                        )
+                    )
+            );
             """;
 
         var restored = new Dictionary<string, LatestSampleState>(StringComparer.Ordinal);
