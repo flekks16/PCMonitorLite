@@ -157,7 +157,14 @@ public partial class MainWindow : Window
                     Debug.WriteLine("Initial telemetry retention cleanup failed: "+retentionError);
                 }
 
-                await RestoreTelemetryMetricDefinitionsAsync(store);
+                try
+                {
+                    await RestoreTelemetryMetricDefinitionsAsync(store);
+                }
+                catch(Exception catalogError)
+                {
+                    Debug.WriteLine("Telemetry metric catalog restore failed; live collection will continue: "+catalogError);
+                }
             }
 
             var writer=new TelemetryWriter(store,spool:spool);
@@ -468,7 +475,7 @@ public partial class MainWindow : Window
                 string storageState=_telemetryStoreReady?"SQLite":"SQLite недоступна";
                 string bufferStatus=bufferedBatches>0
                     ?$" · резерв {bufferedBatches} пак. / {bufferedKilobytes} КБ"
-                    :string.Empty;
+                    :_telemetrySpool is null?" · резервный буфер недоступен":string.Empty;
                 string spoolError=spoolFailures>0?$" · ошибок буфера {spoolFailures}":string.Empty;
                 string error=telemetryWriter.LastError is { Length: > 0 } lastError
                     ? " · последняя ошибка: "+lastError
