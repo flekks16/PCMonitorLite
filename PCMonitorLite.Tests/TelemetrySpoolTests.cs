@@ -1,4 +1,5 @@
 using PCMonitorLite.Telemetry;
+using System.Text.Json;
 using Xunit;
 
 namespace PCMonitorLite.Tests;
@@ -75,6 +76,26 @@ public sealed class TelemetrySpoolTests
         await File.WriteAllTextAsync(
             Path.Combine(directory, "00000000000000000001.pending"),
             "[null]");
+
+        var spool = new TelemetrySpool(directory);
+        await Assert.ThrowsAsync<TelemetrySpoolCorruptBatchException>(
+            () => spool.ReadNextAsync());
+
+        Assert.Equal(1, spool.QuarantinedBatchCount);
+        Assert.Equal(0, spool.PendingBatchCount);
+    }
+
+
+    [Fact]
+    public async Task Spool_QuarantinesStructurallyValidButInvalidTelemetry()
+    {
+        string directory = CreateTempDirectory();
+        var invalidWrite = new TelemetryWrite(
+            new TelemetryMetricDefinition("metric", "metric", "Test", "Metric", "unit"),
+            new TelemetrySample(DateTimeOffset.UtcNow, 12.5, TelemetryValueStatus.NotDetected));
+        await File.WriteAllTextAsync(
+            Path.Combine(directory, "00000000000000000001.pending"),
+            JsonSerializer.Serialize(new[] { invalidWrite }));
 
         var spool = new TelemetrySpool(directory);
         await Assert.ThrowsAsync<TelemetrySpoolCorruptBatchException>(
