@@ -73,7 +73,7 @@ public sealed class SqliteErrorClassifierTests
     {
         string directory = CreateTempDirectory();
         var spool = new TelemetrySpool(directory);
-        var store = new FaultingStore(new SqliteException("database is locked", 6, 6));
+        var store = new FaultingStore(new SqliteException("disk I/O error", 10, 10));
         var writer = new TelemetryWriter(store, maxAttempts: 3, spool: spool);
 
         Assert.True(writer.TryEnqueueBatch(CreateBatch()));
@@ -82,6 +82,27 @@ public sealed class SqliteErrorClassifierTests
         Assert.Equal(3, store.SaveCalls);
         Assert.Equal(0, writer.PermanentSqliteFailureCount);
         Assert.Equal(3, writer.TransientSqliteFailureCount);
+        Assert.Equal(0, writer.FailedSampleCount);
+
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
+
+    [Fact]
+    public async Task Writer_BusySqliteFailureDoesNotRepeatProviderManagedTimeout()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        var store = new FaultingStore(new SqliteException("database is locked", 6, 6));
+        var writer = new TelemetryWriter(store, maxAttempts: 3, spool: spool);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch()));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 1);
+
+        Assert.Equal(1, store.SaveCalls);
+        Assert.Equal(1, writer.TransientSqliteFailureCount);
+        Assert.Equal(0, writer.PermanentSqliteFailureCount);
         Assert.Equal(0, writer.FailedSampleCount);
 
         await writer.DisposeAsync();
