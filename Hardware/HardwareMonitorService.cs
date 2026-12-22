@@ -64,11 +64,11 @@ internal sealed class HardwareMonitorService
 
     private void RunLoop(CancellationToken cancellationToken)
     {
-        int consecutiveInitializationFailures=0;
+        int consecutiveSessionFailures=0;
 
         while(!cancellationToken.IsCancellationRequested)
         {
-            bool initializationFailed=false;
+            bool sessionFailed=false;
             try
             {
                 // A close request may arrive before this dedicated worker is scheduled.
@@ -109,7 +109,7 @@ internal sealed class HardwareMonitorService
                     }
                 }
 
-                consecutiveInitializationFailures=0;
+                consecutiveSessionFailures=0;
 
                 while(!cancellationToken.IsCancellationRequested)
                 {
@@ -119,12 +119,11 @@ internal sealed class HardwareMonitorService
                     }
                     catch(Exception ex)
                     {
-                        Debug.WriteLine("Hardware polling cycle failed: "+ex);
-                        Publish(new HardwareMonitorSnapshot(
-                            DateTimeOffset.UtcNow,
-                            Array.Empty<HardwareSensorSnapshot>(),
-                            0,
-                            "Ошибка аппаратного опроса: "+ex.Message));
+                        // A failure outside the per-device retry boundary means the monitoring
+                        // session itself is unhealthy. Recreate Computer with bounded backoff
+                        // instead of hammering the same broken session every second.
+                        Debug.WriteLine("Hardware polling session failed: "+ex);
+                        throw;
                     }
 
                     // Wait after each completed poll. Slow hardware must never cause a catch-up
@@ -135,16 +134,16 @@ internal sealed class HardwareMonitorService
             }
             catch(Exception ex)
             {
-                initializationFailed=true;
-                consecutiveInitializationFailures++;
-                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveInitializationFailures);
+                sessionFailed=true;
+                consecutiveSessionFailures++;
+                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveSessionFailures);
                 Debug.WriteLine(
-                    $"Hardware monitor initialization/session failed. Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
+                    $"Hardware monitor session failed. Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
                 Publish(new HardwareMonitorSnapshot(
                     DateTimeOffset.UtcNow,
                     Array.Empty<HardwareSensorSnapshot>(),
                     0,
-                    "Не удалось инициализировать датчики: "+ex.Message));
+                    "Аппаратный мониторинг перезапустится после ошибки: "+ex.Message));
             }
             finally
             {
@@ -167,9 +166,9 @@ internal sealed class HardwareMonitorService
             if(cancellationToken.IsCancellationRequested)
                 break;
 
-            if(initializationFailed)
+            if(sessionFailed)
             {
-                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveInitializationFailures);
+                TimeSpan retryDelay=HardwareUpdateRetryPolicy<object>.CalculateDelay(consecutiveSessionFailures);
                 if(cancellationToken.WaitHandle.WaitOne(retryDelay))
                     break;
             }
