@@ -43,8 +43,9 @@ public partial class MainWindow : Window
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
     private long _lastRecv, _lastSent;
     private DateTime _lastNet=DateTime.UtcNow, _lastPing=DateTime.MinValue, _lastAdapterRefresh=DateTime.MinValue;
-    private bool _netPrimed, _pingPending, _networkAdapterInitialized;
-    private Task? _networkPingTask;
+    private bool _netPrimed, _pingPending, _networkAdapterInitialized, _networkUpdatePending;
+    private Task? _networkPingTask, _networkUpdateTask;
+    private int _networkSelectionVersion;
     private string? _selectedAdapterId, _activeAdapterId;
     private readonly Queue<(double? Down,double? Up)> _networkHistory=new();
     private readonly Dictionary<string,FanChannelView> _fanChannels=new(StringComparer.Ordinal);
@@ -650,37 +651,24 @@ public partial class MainWindow : Window
             _selectedAdapterId=key?.GetValue("NetworkAdapterId") as string;
         }
         catch { _selectedAdapterId=null; }
-        RefreshNetworkAdapterList();
     }
 
-    private void RefreshNetworkAdapterList()
+    private void ApplyNetworkAdapterList(IReadOnlyList<NetworkAdapterOption> options)
     {
-        try
-        {
-            var adapters=NetworkInterface.GetAllNetworkInterfaces();
-            var options=new List<NetworkAdapterOption>{new("AUTO","Автоматически (основное подключение)")};
-            options.AddRange(adapters.Select(n=>new NetworkAdapterOption(n.Id,$"{n.Name} · {n.NetworkInterfaceType} · {(n.OperationalStatus==OperationalStatus.Up?"подключён":"не подключён")}")));
-            if(!string.IsNullOrWhiteSpace(_selectedAdapterId)&&!adapters.Any(n=>n.Id==_selectedAdapterId))
-                options.Add(new NetworkAdapterOption(_selectedAdapterId,"Сохранённый адаптер недоступен"));
-            NetworkAdapterCombo.ItemsSource=options;
-            NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
-            var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
-            _networkAdapterInitialized=false;
-            NetworkAdapterCombo.SelectedItem=selected;
-            _networkAdapterInitialized=true;
-            _lastAdapterRefresh=DateTime.UtcNow;
-        }
-        catch
-        {
-            NetworkAdapterCombo.ItemsSource=new[]{new NetworkAdapterOption("AUTO","Список адаптеров недоступен")};
-            _lastAdapterRefresh=DateTime.UtcNow;
-        }
+        NetworkAdapterCombo.ItemsSource=options;
+        NetworkAdapterCombo.DisplayMemberPath=nameof(NetworkAdapterOption.Name);
+        var selected=options.FirstOrDefault(o=>o.Id==(_selectedAdapterId??"AUTO"))??options[0];
+        _networkAdapterInitialized=false;
+        NetworkAdapterCombo.SelectedItem=selected;
+        _networkAdapterInitialized=true;
+        _lastAdapterRefresh=DateTime.UtcNow;
     }
 
     private void NetworkAdapter_Changed(object sender,System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if(!_networkAdapterInitialized||NetworkAdapterCombo.SelectedItem is not NetworkAdapterOption option)return;
         _selectedAdapterId=option.Id=="AUTO"?null:option.Id;
+        _networkSelectionVersion++;
         try
         {
             using var key=Registry.CurrentUser.CreateSubKey(@"Software\flekks");
@@ -721,26 +709,26 @@ public partial class MainWindow : Window
 
     private void UpdateNetwork()
     {
+        if(_shutdownStarted||_networkUpdatePending)return;
+        _networkUpdatePending=true;
+        _networkUpdateTask=UpdateNetworkAsync();
+    }
+
+    private async Task UpdateNetworkAsync()
+    {
         try
         {
-            var now=DateTime.UtcNow;
-            if((now-_lastAdapterRefresh).TotalSeconds>30)RefreshNetworkAdapterList();
-            var adapters=NetworkInterface.GetAllNetworkInterfaces();
-            NetworkInterface? selected=null;
-            bool manual=!string.IsNullOrWhiteSpace(_selectedAdapterId);
-            if(manual)selected=adapters.FirstOrDefault(n=>n.Id==_selectedAdapterId&&n.OperationalStatus==OperationalStatus.Up);
-            else
-            {
-                uint? bestIndex=GetBestIpv4InterfaceIndex();
-                if(bestIndex.HasValue)
-                    selected=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback&&GetIpv4InterfaceIndex(n)==bestIndex.Value);
-                selected??=adapters.Where(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
-                    .OrderByDescending(HasIpv4Gateway).FirstOrDefault();
-            }
+            DateTime now=DateTime.UtcNow;
+            bool refreshAdapters=(now-_lastAdapterRefresh).TotalSeconds>30;
+            int selectionVersion=_networkSelectionVersion;
+            string? selectedAdapterId=_selectedAdapterId;
+            NetworkSnapshot snapshot=await Task.Run(()=>CollectNetworkSnapshot(selectedAdapterId,refreshAdapters));
+            if(_shutdownStarted||selectionVersion!=_networkSelectionVersion)return;
 
-            IPAddress? gateway=selected is null?null:GetIpv4Gateway(selected);
+            if(snapshot.AdapterOptions is not null)
+                ApplyNetworkAdapterList(snapshot.AdapterOptions);
 
-            if(selected is null)
+            if(snapshot.AdapterId is null)
             {
                 _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
                 _netPrimed=false; _activeAdapterId=null;
@@ -749,20 +737,21 @@ public partial class MainWindow : Window
             }
             else
             {
-                if(!string.Equals(_activeAdapterId,selected.Id,StringComparison.Ordinal))
+                if(!string.Equals(_activeAdapterId,snapshot.AdapterId,StringComparison.Ordinal))
                 {
                     _netPrimed=false;
-                    _activeAdapterId=selected.Id;
+                    _activeAdapterId=snapshot.AdapterId;
                 }
-                var stats=selected.GetIPv4Statistics();
-                long rx=stats.BytesReceived,tx=stats.BytesSent;
-                double sec=Math.Max((now-_lastNet).TotalSeconds,.1);
-                double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec:null;
-                double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec:null;
+                double sec=Math.Max((snapshot.ObservedAt-_lastNet).TotalSeconds,.1);
+                double? down=_netPrimed&&snapshot.BytesReceived>=_lastRecv
+                    ?(snapshot.BytesReceived-_lastRecv)/sec:null;
+                double? up=_netPrimed&&snapshot.BytesSent>=_lastSent
+                    ?(snapshot.BytesSent-_lastSent)/sec:null;
                 _currentNetworkDownBytesPerSec=down; _currentNetworkUpBytesPerSec=up;
                 NetDown.Text=down.HasValue?$"↓ {down.Value/1_000_000d:0.00} МБ/с":"↓ —";
                 NetUp.Text=up.HasValue?$"↑ {up.Value/1_000_000d:0.00} МБ/с":"↑ —";
-                _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true;
+                _lastRecv=snapshot.BytesReceived; _lastSent=snapshot.BytesSent;
+                _lastNet=snapshot.ObservedAt; _netPrimed=true;
                 _networkHistory.Enqueue((down,up));
             }
             while(_networkHistory.Count>90)_networkHistory.Dequeue();
@@ -772,20 +761,68 @@ public partial class MainWindow : Window
             {
                 _pingPending=true;
                 _lastPing=now;
-                _networkPingTask=UpdatePingAsync(gateway);
+                _networkPingTask=UpdatePingAsync(snapshot.Gateway);
             }
         }
         catch(Exception ex)
         {
-            _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
-            _netPrimed=false;
-            NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
-            PingText.Text="Проверка сети временно недоступна";
-            _networkHistory.Enqueue((null,null));
-            while(_networkHistory.Count>90)_networkHistory.Dequeue();
-            DrawNetworkHistory();
+            if(!_shutdownStarted)
+            {
+                _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
+                _netPrimed=false;
+                NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
+                PingText.Text="Проверка сети временно недоступна";
+                _networkHistory.Enqueue((null,null));
+                while(_networkHistory.Count>90)_networkHistory.Dequeue();
+                DrawNetworkHistory();
+            }
             Debug.WriteLine("Network monitoring update failed: "+ex);
         }
+        finally
+        {
+            _networkUpdatePending=false;
+        }
+    }
+
+    private static NetworkSnapshot CollectNetworkSnapshot(string? selectedAdapterId,bool includeAdapterOptions)
+    {
+        DateTime observedAt=DateTime.UtcNow;
+        NetworkInterface[] adapters=NetworkInterface.GetAllNetworkInterfaces();
+        IReadOnlyList<NetworkAdapterOption>? options=null;
+        if(includeAdapterOptions)
+        {
+            var adapterOptions=new List<NetworkAdapterOption>
+            {
+                new("AUTO","Автоматически (основное подключение)")
+            };
+            adapterOptions.AddRange(adapters.Select(n=>new NetworkAdapterOption(
+                n.Id,$"{n.Name} · {n.NetworkInterfaceType} · {(n.OperationalStatus==OperationalStatus.Up?"подключён":"не подключён")}")));
+            if(!string.IsNullOrWhiteSpace(selectedAdapterId)&&!adapters.Any(n=>n.Id==selectedAdapterId))
+                adapterOptions.Add(new NetworkAdapterOption(selectedAdapterId,"Сохранённый адаптер недоступен"));
+            options=adapterOptions;
+        }
+
+        NetworkInterface? selected=null;
+        if(!string.IsNullOrWhiteSpace(selectedAdapterId))
+            selected=adapters.FirstOrDefault(n=>n.Id==selectedAdapterId&&n.OperationalStatus==OperationalStatus.Up);
+        else
+        {
+            uint? bestIndex=GetBestIpv4InterfaceIndex();
+            if(bestIndex.HasValue)
+                selected=adapters.FirstOrDefault(n=>n.OperationalStatus==OperationalStatus.Up
+                    &&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback
+                    &&GetIpv4InterfaceIndex(n)==bestIndex.Value);
+            selected??=adapters.Where(n=>n.OperationalStatus==OperationalStatus.Up
+                    &&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
+                .OrderByDescending(HasIpv4Gateway).FirstOrDefault();
+        }
+
+        if(selected is null)
+            return new NetworkSnapshot(observedAt,null,0,0,null,options);
+
+        var statistics=selected.GetIPv4Statistics();
+        return new NetworkSnapshot(observedAt,selected.Id,statistics.BytesReceived,
+            statistics.BytesSent,GetIpv4Gateway(selected),options);
     }
 
     private async Task UpdatePingAsync(IPAddress? gateway)
@@ -1339,6 +1376,8 @@ public partial class MainWindow : Window
         {
             // Finish an in-flight ping before closing the writer so its final
             // telemetry samples cannot race with queue completion.
+            if(_networkUpdateTask is not null)
+                await _networkUpdateTask;
             if(_networkPingTask is not null)
                 await _networkPingTask;
         }
@@ -1375,6 +1414,7 @@ public partial class MainWindow : Window
         public string Cpu=>$"CPU {CpuPercent:0.0}%";
     }
     private sealed record NetworkAdapterOption(string Id,string Name);
+    private sealed record NetworkSnapshot(DateTime ObservedAt,string? AdapterId,long BytesReceived,long BytesSent,IPAddress? Gateway,IReadOnlyList<NetworkAdapterOption>? AdapterOptions);
     private sealed record PingResult(string DisplayText,double? RoundtripTimeMs,TelemetryValueStatus Status);
 }
 internal sealed class UpdateVisitor:IVisitor { public HashSet<IHardware> FailedHardware { get; }=new(); public void VisitComputer(IComputer c)=>c.Traverse(this); public void VisitHardware(IHardware h){try{h.Update();}catch{FailedHardware.Add(h);return;}foreach(var s in h.SubHardware)s.Accept(this);} public void VisitSensor(ISensor s){} public void VisitParameter(IParameter p){} }
