@@ -26,6 +26,7 @@ public sealed class TelemetrySpool
     private readonly HashSet<long> _quarantineBlocked = new();
     private long _pendingBytes;
     private int _quarantinedBatchCount;
+    private int _startupRecoveryFailureCount;
     private long _nextSequence = 1;
 
     public TelemetrySpool(
@@ -63,16 +64,36 @@ public sealed class TelemetrySpool
                     sequence.ToString("D20", System.Globalization.CultureInfo.InvariantCulture),
                     StringComparison.Ordinal))
             {
-                QuarantineFile(file);
+                TryQuarantineStartupFile(file);
                 continue;
             }
 
-            long length = new FileInfo(file).Length;
-            _pending[sequence] = new SpoolEntry(sequence, file, length);
-            _pendingBytes += length;
             _nextSequence = sequence == long.MaxValue
                 ? long.MaxValue
                 : Math.Max(_nextSequence, sequence + 1);
+
+            long length;
+            try
+            {
+                length = new FileInfo(file).Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _startupRecoveryFailureCount++;
+                continue;
+            }
+
+            // Enforce the same bounds during recovery as during normal enqueue. A stale or
+            // externally created pending file must not make startup index an unbounded backlog.
+            if (_pending.Count >= _maxPendingBatches
+                || length > _maxPendingBytes - _pendingBytes)
+            {
+                TryQuarantineStartupFile(file);
+                continue;
+            }
+
+            _pending[sequence] = new SpoolEntry(sequence, file, length);
+            _pendingBytes += length;
         }
     }
 
@@ -90,6 +111,8 @@ public sealed class TelemetrySpool
     {
         get { lock (_sync) return _quarantinedBatchCount; }
     }
+
+    public int StartupRecoveryFailureCount => Volatile.Read(ref _startupRecoveryFailureCount);
 
     public string QuarantineDirectory => _quarantineDirectory;
 
@@ -316,6 +339,20 @@ public sealed class TelemetrySpool
         string destination = BuildQuarantinePath(null);
         File.Move(path, destination);
         _quarantinedBatchCount++;
+    }
+
+    private void TryQuarantineStartupFile(string path)
+    {
+        try
+        {
+            QuarantineFile(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Preserve the original file and allow the application to start. The failure
+            // remains observable so diagnostics can report that recovery was incomplete.
+            Interlocked.Increment(ref _startupRecoveryFailureCount);
+        }
     }
 
     private string BuildQuarantinePath(long? sequence)
