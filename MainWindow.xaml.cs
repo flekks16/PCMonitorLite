@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private IReadOnlyList<TelemetrySample> _cachedGpuHistorySamples=Array.Empty<TelemetrySample>();
     private DateTimeOffset _cachedHistoryFromUtc, _cachedHistoryToUtc;
     private bool _hasCachedPersistentHistory;
+    private float? _lastCpuRingTemperature, _lastGpuRingTemperature;
     private bool _retentionCleanupRunning;
     private bool _telemetryRecoveryRunning;
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
@@ -451,7 +452,7 @@ public partial class MainWindow : Window
             var mem=new MEMORYSTATUSEX(); bool memoryAvailable=GlobalMemoryStatusEx(mem)&&mem.ullTotalPhys>0; double total=memoryAvailable?mem.ullTotalPhys/1073741824d:0, free=memoryAvailable?mem.ullAvailPhys/1073741824d:0, used=memoryAvailable?Math.Max(0,total-free):0;
             CpuTemp.Text=FmtTemp(cpuT); CpuDetails.Text=$"Загрузка {Fmt(cpuL)} · Частота {FmtClock(cpuF)}";
             GpuTemp.Text=FmtTemp(gpuT); GpuDetails.Text=$"Загрузка {Fmt(gpuL)} · Частота {FmtClock(gpuF)}";
-            UpdateTemperatureRing(CpuTempRing,cpuT); UpdateTemperatureRing(GpuTempRing,gpuT);
+            UpdateTemperatureRing(CpuTempRing,cpuT,ref _lastCpuRingTemperature); UpdateTemperatureRing(GpuTempRing,gpuT,ref _lastGpuRingTemperature);
             if(isNewHardwareSnapshot)
             {
                 _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu);
@@ -1393,14 +1394,26 @@ public partial class MainWindow : Window
         return items.Count>0?string.Join(Environment.NewLine,items):"Дополнительные датчики не предоставлены оборудованием.";
     }
 
-    private static void UpdateTemperatureRing(System.Windows.Shapes.Path ring,float? temperature)
+    private static void UpdateTemperatureRing(System.Windows.Shapes.Path ring,float? temperature,ref float? previousTemperature)
     {
-        if(!temperature.HasValue || float.IsNaN(temperature.Value) || float.IsInfinity(temperature.Value))
+        if(!temperature.HasValue || !float.IsFinite(temperature.Value))
         {
+            if(!previousTemperature.HasValue&&ring.Visibility==Visibility.Collapsed&&ring.Data is null)
+                return;
+            previousTemperature=null;
             ring.Data=null;
             ring.Visibility=Visibility.Collapsed;
             return;
         }
+
+        // Sensor snapshots can be republished without a changed temperature. Keep the existing
+        // geometry in that case instead of allocating a new WPF path on every dispatcher tick.
+        if(previousTemperature.HasValue
+            &&previousTemperature.Value.Equals(temperature.Value)
+            &&ring.Visibility==Visibility.Visible)
+            return;
+
+        previousTemperature=temperature.Value;
         ring.Visibility=Visibility.Visible;
         // The ring is a visual 0–100 °C scale only; warning thresholds are configured separately.
         double fraction=Math.Clamp(temperature.Value/100d,0d,0.999d);
