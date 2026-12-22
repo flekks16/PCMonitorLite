@@ -181,7 +181,16 @@ public sealed class TelemetryWriter : IAsyncDisposable
                     return false;
                 lastException = ex;
                 if (attempt < _maxAttempts)
-                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+                }
             }
         }
 
@@ -279,6 +288,10 @@ public sealed class TelemetryWriter : IAsyncDisposable
         catch (TimeoutException)
         {
             // The worker is blocked or taking longer than the graceful shutdown budget.
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _lastError, "Telemetry worker stopped unexpectedly: " + ex.Message);
         }
 
         List<IReadOnlyList<TelemetryWrite>> pendingBatches = new();
