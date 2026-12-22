@@ -35,6 +35,42 @@ public sealed class SqliteTelemetryStoreTests
     }
 
     [Fact]
+    public async Task ReadMetricDefinitions_AfterReopen_RestoresLatestMetadata()
+    {
+        string directory = CreateTempDirectory();
+        string databasePath = Path.Combine(directory, "telemetry.db");
+        var originalMetric = new TelemetryMetricDefinition(
+            "cpu/0/temperature/0", "cpu/0/temperature/0", "Cpu", "CPU Package", "°C");
+        var updatedMetric = originalMetric with { DisplayName = "CPU Package Temperature" };
+
+        await using (var firstStore = new SqliteTelemetryStore(databasePath))
+        {
+            await firstStore.InitializeAsync();
+            await firstStore.SaveBatchAsync(new[]
+            {
+                new TelemetryWrite(originalMetric,
+                    new TelemetrySample(DateTimeOffset.UtcNow, 55, TelemetryValueStatus.Available))
+            });
+            await firstStore.SaveBatchAsync(new[]
+            {
+                new TelemetryWrite(updatedMetric,
+                    new TelemetrySample(DateTimeOffset.UtcNow.AddSeconds(1), 56, TelemetryValueStatus.Available))
+            });
+        }
+
+        await using var reopenedStore = new SqliteTelemetryStore(databasePath);
+        await reopenedStore.InitializeAsync();
+        var definitions = await reopenedStore.ReadMetricDefinitionsAsync();
+
+        var restored = Assert.Single(definitions);
+        Assert.Equal(updatedMetric.MetricId, restored.MetricId);
+        Assert.Equal(updatedMetric.MetricKey, restored.MetricKey);
+        Assert.Equal(updatedMetric.Component, restored.Component);
+        Assert.Equal(updatedMetric.DisplayName, restored.DisplayName);
+        Assert.Equal(updatedMetric.Unit, restored.Unit);
+    }
+
+    [Fact]
     public async Task DeleteSamplesBefore_RemovesOnlyOlderSamples()
     {
         string directory = CreateTempDirectory();
@@ -168,6 +204,9 @@ public sealed class TelemetryWriterTests
             }
         }
 
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetryMetricDefinition>>(Array.Empty<TelemetryMetricDefinition>());
+
         public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
 
@@ -191,6 +230,9 @@ public sealed class TelemetryWriterTests
                 throw new IOException("Simulated transient storage failure.");
             return Task.CompletedTask;
         }
+
+        public Task<IReadOnlyList<TelemetryMetricDefinition>> ReadMetricDefinitionsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TelemetryMetricDefinition>>(Array.Empty<TelemetryMetricDefinition>());
 
         public Task<IReadOnlyList<TelemetrySample>> ReadSamplesAsync(string metricId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<TelemetrySample>>(Array.Empty<TelemetrySample>());
