@@ -120,6 +120,42 @@ public sealed class TelemetrySpoolTests
         await store.DisposeAsync();
     }
 
+
+    [Fact]
+    public async Task Shutdown_WhenSpoolCapacityIsInsufficient_ReportsUnpreservedSamples()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(
+            directory,
+            maxPendingBytes: 1024 * 1024,
+            maxPendingBatches: 1);
+        var store = new BlockingTelemetryStore();
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            spool: spool);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("first")));
+        await store.SaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("second")));
+
+        var result = await writer.ShutdownAsync(
+            gracefulTimeout: TimeSpan.FromMilliseconds(50),
+            emergencySpoolTimeout: TimeSpan.FromSeconds(2));
+
+        Assert.False(result.GracefulDrainCompleted);
+        Assert.False(result.EmergencySpoolCompleted);
+        Assert.Equal(1, spool.PendingBatchCount);
+        Assert.Equal(1, result.FailedSampleCount);
+        Assert.Equal(1, writer.SpoolFailureCount);
+
+        store.ReleaseSave.TrySetResult();
+        await WaitUntilAsync(() => writer.IsWorkerStopped);
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
     private sealed class BlockingTelemetryStore : ITelemetryStore
     {
         public TaskCompletionSource SaveStarted { get; } =
