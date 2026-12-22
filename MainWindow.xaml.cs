@@ -36,7 +36,7 @@ public partial class MainWindow : Window
     private Task? _telemetryInitializationTask;
     private string? _telemetryInitializationError;
     private bool _shutdownStarted, _allowClose;
-    private double? _currentNetworkDownKiBps, _currentNetworkUpKiBps;
+    private double? _currentNetworkDownBytesPerSec, _currentNetworkUpBytesPerSec;
     private HwndSource? _source; private OverlayWindow? _overlay; private bool _changing;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)]
     private sealed class MEMORYSTATUSEX { public uint dwLength=(uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
@@ -311,8 +311,8 @@ public partial class MainWindow : Window
         AddSystemMetric(batch,timestamp,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
 
         string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_kib_per_sec","network","Сеть · входящая скорость","KiB/s",_currentNetworkDownKiBps);
-        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_kib_per_sec","network","Сеть · исходящая скорость","KiB/s",_currentNetworkUpKiBps);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_bytes_per_sec","network","Сеть · входящая скорость","B/s",_currentNetworkDownBytesPerSec);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_bytes_per_sec","network","Сеть · исходящая скорость","B/s",_currentNetworkUpBytesPerSec);
 
         try
         {
@@ -518,7 +518,7 @@ public partial class MainWindow : Window
 
             if(selected is null)
             {
-                _currentNetworkDownKiBps=null; _currentNetworkUpKiBps=null;
+                _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
                 _netPrimed=false; _activeAdapterId=null;
                 NetDown.Text="↓ Н/Д"; NetUp.Text="↑ Н/Д";
                 _networkHistory.Enqueue((null,null));
@@ -533,11 +533,11 @@ public partial class MainWindow : Window
                 var stats=selected.GetIPv4Statistics();
                 long rx=stats.BytesReceived,tx=stats.BytesSent;
                 double sec=Math.Max((now-_lastNet).TotalSeconds,.1);
-                double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec/1024d:null;
-                double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec/1024d:null;
-                _currentNetworkDownKiBps=down; _currentNetworkUpKiBps=up;
-                NetDown.Text=down.HasValue?$"↓ {down.Value:0.0} KiB/s":"↓ —";
-                NetUp.Text=up.HasValue?$"↑ {up.Value:0.0} KiB/s":"↑ —";
+                double? down=_netPrimed&&rx>=_lastRecv?(rx-_lastRecv)/sec:null;
+                double? up=_netPrimed&&tx>=_lastSent?(tx-_lastSent)/sec:null;
+                _currentNetworkDownBytesPerSec=down; _currentNetworkUpBytesPerSec=up;
+                NetDown.Text=down.HasValue?$"↓ {down.Value/1_000_000d:0.00} МБ/с":"↓ —";
+                NetUp.Text=up.HasValue?$"↑ {up.Value/1_000_000d:0.00} МБ/с":"↑ —";
                 _lastRecv=rx;_lastSent=tx;_lastNet=now;_netPrimed=true;
                 _networkHistory.Enqueue((down,up));
             }
@@ -560,7 +560,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            _currentNetworkDownKiBps=null; _currentNetworkUpKiBps=null;
+            _currentNetworkDownBytesPerSec=null; _currentNetworkUpBytesPerSec=null;
             _netPrimed=false;
             NetDown.Text="↓ Н/Д";NetUp.Text="↑ Н/Д";
             PingText.Text="Проверка сети временно недоступна";
