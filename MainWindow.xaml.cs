@@ -28,6 +28,10 @@ public partial class MainWindow : Window
     private Task? _historyRefreshTask;
     private bool _historyRefreshRunning;
     private string? _cpuLoadMetricId, _gpuLoadMetricId;
+    private IReadOnlyList<TelemetrySample> _cachedCpuHistorySamples=Array.Empty<TelemetrySample>();
+    private IReadOnlyList<TelemetrySample> _cachedGpuHistorySamples=Array.Empty<TelemetrySample>();
+    private DateTimeOffset _cachedHistoryFromUtc, _cachedHistoryToUtc;
+    private bool _hasCachedPersistentHistory;
     private bool _retentionCleanupRunning;
     private readonly Queue<(DateTime Time,double? Cpu,double? Gpu,double? CpuTemp,double? GpuTemp)> _history = new();
     private readonly Dictionary<int,TimeSpan> _procCpu = new(); private DateTime _lastProc=DateTime.UtcNow;
@@ -813,12 +817,23 @@ public partial class MainWindow : Window
         }
     }
 
+    private void HistoryCanvas_SizeChanged(object sender,SizeChangedEventArgs e)
+    {
+        if(!_hasCachedPersistentHistory)return;
+        DrawPersistentHistory(_cachedCpuHistorySamples,_cachedGpuHistorySamples,_cachedHistoryFromUtc,_cachedHistoryToUtc);
+    }
+
     private void DrawPersistentHistory(
         IReadOnlyList<TelemetrySample> cpuSamples,
         IReadOnlyList<TelemetrySample> gpuSamples,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc)
     {
+        _cachedCpuHistorySamples=cpuSamples;
+        _cachedGpuHistorySamples=gpuSamples;
+        _cachedHistoryFromUtc=fromUtc;
+        _cachedHistoryToUtc=toUtc;
+        _hasCachedPersistentHistory=true;
         HistoryCanvas.Children.Clear();
         if(HistoryCanvas.ActualWidth<10||HistoryCanvas.ActualHeight<4)return;
         double width=HistoryCanvas.ActualWidth,height=HistoryCanvas.ActualHeight;
