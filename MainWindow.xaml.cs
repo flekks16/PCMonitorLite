@@ -1491,11 +1491,17 @@ public partial class MainWindow : Window
 
     private string? FindStoredLoadMetric(HardwareType hardwareType,string preferredName)
     {
-        var candidates=_knownSensorMetrics.Values
-            .Where(x=>string.Equals(x.Component,hardwareType.ToString(),StringComparison.Ordinal)
-                &&string.Equals(x.Unit,"%",StringComparison.Ordinal))
-            .ToList();
-        return candidates.FirstOrDefault(x=>string.Equals(x.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))?.MetricId;
+        string component=hardwareType.ToString();
+        // The catalog can contain many historical sensors. A direct scan avoids creating
+        // a filtered List on every persistent-history refresh.
+        foreach(var definition in _knownSensorMetrics.Values)
+        {
+            if(string.Equals(definition.Component,component,StringComparison.Ordinal)
+                &&string.Equals(definition.Unit,"%",StringComparison.Ordinal)
+                &&string.Equals(definition.DisplayName,preferredName,StringComparison.OrdinalIgnoreCase))
+                return definition.MetricId;
+        }
+        return null;
     }
 
     private async Task RefreshPersistentHistoryAsync()
@@ -1553,15 +1559,14 @@ public partial class MainWindow : Window
         HistoryCanvas.Children.Clear();
         if(HistoryCanvas.ActualWidth<10||HistoryCanvas.ActualHeight<4)return;
         double width=HistoryCanvas.ActualWidth,height=HistoryCanvas.ActualHeight;
-        AddPersistentLine(cpuSamples,fromUtc,toUtc,width,height,Brushes.DeepSkyBlue);
-        AddPersistentLine(gpuSamples,fromUtc,toUtc,width,height,Brushes.MediumSpringGreen);
-        int availableCount=cpuSamples.Count(x=>x.Value.HasValue)+gpuSamples.Count(x=>x.Value.HasValue);
+        int availableCount=AddPersistentLine(cpuSamples,fromUtc,toUtc,width,height,Brushes.DeepSkyBlue)
+            +AddPersistentLine(gpuSamples,fromUtc,toUtc,width,height,Brushes.MediumSpringGreen);
         HistoryCaption.Text=availableCount>0
             ?$"CPU / GPU · SQLite · {availableCount} точек за 15 мин"
             :"Ожидание данных истории SQLite…";
     }
 
-    private void AddPersistentLine(
+    private int AddPersistentLine(
         IReadOnlyList<TelemetrySample> samples,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
@@ -1570,6 +1575,7 @@ public partial class MainWindow : Window
         Brush brush)
     {
         Polyline? segment=null;
+        int availableCount=0;
         DateTimeOffset? previousTimestamp=null;
         double totalMilliseconds=Math.Max(1,(toUtc-fromUtc).TotalMilliseconds);
         foreach(var sample in samples)
@@ -1580,6 +1586,7 @@ public partial class MainWindow : Window
                 previousTimestamp=sample.TimestampUtc;
                 continue;
             }
+            availableCount++;
             // Polling runs once per second. A larger gap can mean dropped batches or a paused poll;
             // do not draw a continuous line that implies measurements existed in between.
             if(previousTimestamp.HasValue
@@ -1595,6 +1602,7 @@ public partial class MainWindow : Window
             double y=height-Math.Clamp(sample.Value.Value,0,100)/100d*height;
             segment.Points.Add(new Point(x,y));
         }
+        return availableCount;
     }
 
     private void DrawMiniHistories()
