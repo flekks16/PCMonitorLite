@@ -242,6 +242,9 @@
                             <StackPanel x:Name="FanChannelsPanel" Margin="0,8,0,4">
                                 <TextBlock Text="Ожидание данных вентиляторов…" Foreground="#D5D0DF" TextWrapping="Wrap"/>
                             </StackPanel>
+                            <Expander x:Name="UnavailableFansExpander" Header="Недоступные каналы (0)" Visibility="Collapsed" Margin="0,3,0,4" FontSize="10" Foreground="{StaticResource MutedBrush}">
+                                <StackPanel x:Name="UnavailableFanChannelsPanel" Margin="8,4,0,0"/>
+                            </Expander>
                             <TextBlock x:Name="FanAvailability" Text="Доступность датчиков не проверена" Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap"/>
                             <TextBlock x:Name="PowerInfo" Text="Мощность CPU/GPU: Н/Д" Margin="0,8,0,0" Foreground="#D5D0DF" TextWrapping="Wrap"/>
                             <TextBlock x:Name="ThrottleInfo" Text="Троттлинг: нет данных" Margin="0,8,0,0" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
