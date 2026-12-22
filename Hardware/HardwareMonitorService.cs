@@ -191,13 +191,20 @@ internal sealed class HardwareMonitorService
     private void PollHardware()
     {
         var computer=_computer??throw new InvalidOperationException("Hardware monitor is not initialized.");
-        _retryPolicy.RetainOnly(EnumerateHardware(computer.Hardware));
+        bool enumerationIncomplete=false;
+        var hardware=EnumerateHardwareSnapshot(computer.Hardware,ref enumerationIncomplete);
+
+        // A partial hardware tree must not evict retry state for devices whose
+        // parent collection could not be enumerated in this poll.
+        if(!enumerationIncomplete)
+            _retryPolicy.RetainOnly(hardware);
+
         var visitor=new UpdateVisitor(_retryPolicy,DateTimeOffset.UtcNow);
-        computer.Accept(visitor);
+        foreach(var device in hardware)
+            visitor.VisitHardware(device);
 
         var sensors=new List<HardwareSensorSnapshot>();
-        bool enumerationIncomplete=false;
-        CollectSensors(computer.Hardware,visitor.FailedHardware,false,sensors,ref enumerationIncomplete);
+        CollectSensors(hardware,visitor.FailedHardware,sensors,ref enumerationIncomplete);
         Publish(new HardwareMonitorSnapshot(
             DateTimeOffset.UtcNow,
             Array.AsReadOnly(sensors.ToArray()),
@@ -211,69 +218,91 @@ internal sealed class HardwareMonitorService
         lock(_snapshotSync)_latestSnapshot=snapshot;
     }
 
-    private static IEnumerable<IHardware> EnumerateHardware(IEnumerable<IHardware> hardware)
+    private static List<IHardware> EnumerateHardwareSnapshot(
+        IEnumerable<IHardware> hardware,
+        ref bool enumerationIncomplete)
     {
-        foreach(var device in hardware)
+        var result=new List<IHardware>();
+        try
         {
-            yield return device;
-            foreach(var child in EnumerateHardware(device.SubHardware))
-                yield return child;
+            foreach(var device in hardware)
+            {
+                result.Add(device);
+                try
+                {
+                    result.AddRange(EnumerateHardwareSnapshot(device.SubHardware,ref enumerationIncomplete));
+                }
+                catch(Exception ex)
+                {
+                    enumerationIncomplete=true;
+                    Debug.WriteLine("Sub-hardware enumeration failed: "+ex);
+                }
+            }
         }
+        catch(Exception ex)
+        {
+            enumerationIncomplete=true;
+            Debug.WriteLine("Hardware enumeration failed: "+ex);
+        }
+
+        return result;
     }
 
     private static void CollectSensors(
-        IEnumerable<IHardware> hardware,
+        IReadOnlyList<IHardware> hardware,
         IReadOnlySet<IHardware> failedHardware,
-        bool parentFailed,
         ICollection<HardwareSensorSnapshot> destination,
         ref bool enumerationIncomplete)
     {
         foreach(var device in hardware)
         {
-            bool failed=parentFailed||failedHardware.Contains(device);
-            foreach(var sensor in device.Sensors)
+            bool failed=failedHardware.Contains(device);
+            try
             {
-                try
+                foreach(var sensor in device.Sensors)
                 {
-                    string metricId=sensor.Identifier.ToString();
-                    string sensorName=sensor.Name;
-                    SensorType sensorType=sensor.SensorType;
-                    float? value=null;
-                    bool sensorUpdateFailed=failed;
-                    if(!failed)
+                    try
                     {
-                        try
+                        string metricId=sensor.Identifier.ToString();
+                        string sensorName=sensor.Name;
+                        SensorType sensorType=sensor.SensorType;
+                        float? value=null;
+                        bool sensorUpdateFailed=failed;
+                        if(!failed)
                         {
-                            value=sensor.Value;
+                            try
+                            {
+                                value=sensor.Value;
+                            }
+                            catch(Exception ex)
+                            {
+                                sensorUpdateFailed=true;
+                                Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
+                            }
                         }
-                        catch(Exception ex)
-                        {
-                            sensorUpdateFailed=true;
-                            Debug.WriteLine($"Reading sensor '{sensorName}' on {device.HardwareType} '{device.Name}' failed: {ex}");
-                        }
-                    }
 
-                    destination.Add(new HardwareSensorSnapshot(
-                        metricId,
-                        device.HardwareType,
-                        device.Name,
-                        sensorName,
-                        sensorType,
-                        GetUnit(sensorType),
-                        value,
-                        sensorUpdateFailed));
-                }
-                catch(Exception ex)
-                {
-                    // A sensor whose metadata could not be read must not be interpreted as
-                    // physically detached by the persistence layer. Avoid touching the same
-                    // potentially failing hardware properties while logging the exception.
-                    enumerationIncomplete=true;
-                    Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
+                        destination.Add(new HardwareSensorSnapshot(
+                            metricId,
+                            device.HardwareType,
+                            device.Name,
+                            sensorName,
+                            sensorType,
+                            GetUnit(sensorType),
+                            value,
+                            sensorUpdateFailed));
+                    }
+                    catch(Exception ex)
+                    {
+                        enumerationIncomplete=true;
+                        Debug.WriteLine("Hardware sensor metadata snapshot failed: "+ex);
+                    }
                 }
             }
-
-            CollectSensors(device.SubHardware,failedHardware,failed,destination,ref enumerationIncomplete);
+            catch(Exception ex)
+            {
+                enumerationIncomplete=true;
+                Debug.WriteLine("Sensor collection enumeration failed: "+ex);
+            }
         }
     }
 
@@ -317,6 +346,8 @@ internal sealed class UpdateVisitor:IVisitor
     public HashSet<IHardware> FailedHardware { get; }=new(ReferenceEqualityComparer.Instance);
     public void VisitComputer(IComputer computer)=>computer.Traverse(this);
 
+    // Hardware tree traversal is performed from the safely materialized snapshot.
+    // This method updates one device only and never enumerates child collections.
     public void VisitHardware(IHardware hardware)
     {
         if(!_retryPolicy.ShouldAttempt(hardware,_nowUtc))
@@ -337,11 +368,7 @@ internal sealed class UpdateVisitor:IVisitor
             Debug.WriteLine(
                 $"Hardware update failed for {hardware.HardwareType} '{hardware.Name}'. " +
                 $"Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
-            return;
         }
-
-        foreach(var subHardware in hardware.SubHardware)
-            subHardware.Accept(this);
     }
 
     public void VisitSensor(ISensor sensor){}
