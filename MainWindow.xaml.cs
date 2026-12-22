@@ -1057,11 +1057,11 @@ public partial class MainWindow : Window
         catch(Exception ex)
         {
             Debug.WriteLine("Persistent graph refresh failed: "+ex);
-            HistoryCanvas.Children.Clear();
-            _cachedCpuHistorySamples=Array.Empty<TelemetrySample>();
-            _cachedGpuHistorySamples=Array.Empty<TelemetrySample>();
-            _hasCachedPersistentHistory=false;
-            HistoryCaption.Text="История SQLite временно недоступна";
+            // Keep the last successfully rendered history visible during a transient read failure.
+            // The next successful refresh replaces the cache and redraws the graph.
+            HistoryCaption.Text=_hasCachedPersistentHistory
+                ?"История SQLite временно недоступна · показаны последние сохранённые данные"
+                :"История SQLite временно недоступна";
         }
         finally
         {
