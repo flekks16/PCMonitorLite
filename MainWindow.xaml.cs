@@ -281,17 +281,17 @@ public partial class MainWindow : Window
                 new TelemetrySample(timestamp,null,TelemetryValueStatus.NotDetected)));
         }
 
-        AddSystemMetric(batch,"system/memory/used_gb","memory","Оперативная память · занято","GB",memoryAvailable?memoryUsedGb:null);
-        AddSystemMetric(batch,"system/memory/available_gb","memory","Оперативная память · доступно","GB",memoryAvailable?memoryFreeGb:null);
-        AddSystemMetric(batch,"system/memory/total_gb","memory","Оперативная память · всего","GB",memoryAvailable?memoryTotalGb:null);
-        AddSystemMetric(batch,"system/memory/usage_percent","memory","Оперативная память · загрузка","%",memoryAvailable&&memoryTotalGb>0?memoryUsedGb/memoryTotalGb*100:null);
-        AddSystemMetric(batch,"system/virtual_memory/used_gb","virtual_memory","Виртуальная память · занято","GB",commitTotalGb>0?commitUsedGb:null);
-        AddSystemMetric(batch,"system/virtual_memory/available_gb","virtual_memory","Виртуальная память · доступно","GB",commitTotalGb>0?commitFreeGb:null);
-        AddSystemMetric(batch,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
+        AddSystemMetric(batch,timestamp,"system/memory/used_gb","memory","Оперативная память · занято","GB",memoryAvailable?memoryUsedGb:null);
+        AddSystemMetric(batch,timestamp,"system/memory/available_gb","memory","Оперативная память · доступно","GB",memoryAvailable?memoryFreeGb:null);
+        AddSystemMetric(batch,timestamp,"system/memory/total_gb","memory","Оперативная память · всего","GB",memoryAvailable?memoryTotalGb:null);
+        AddSystemMetric(batch,timestamp,"system/memory/usage_percent","memory","Оперативная память · загрузка","%",memoryAvailable&&memoryTotalGb>0?memoryUsedGb/memoryTotalGb*100:null);
+        AddSystemMetric(batch,timestamp,"system/virtual_memory/used_gb","virtual_memory","Виртуальная память · занято","GB",commitTotalGb>0?commitUsedGb:null);
+        AddSystemMetric(batch,timestamp,"system/virtual_memory/available_gb","virtual_memory","Виртуальная память · доступно","GB",commitTotalGb>0?commitFreeGb:null);
+        AddSystemMetric(batch,timestamp,"system/virtual_memory/total_gb","virtual_memory","Виртуальная память · всего","GB",commitTotalGb>0?commitTotalGb:null);
 
         string adapterSuffix=string.IsNullOrWhiteSpace(_activeAdapterId)?"unselected":_activeAdapterId;
-        AddSystemMetric(batch,$"network/{adapterSuffix}/download_kbps","network","Сеть · входящая скорость","KB/s",_currentNetworkDownKbps);
-        AddSystemMetric(batch,$"network/{adapterSuffix}/upload_kbps","network","Сеть · исходящая скорость","KB/s",_currentNetworkUpKbps);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/download_kbps","network","Сеть · входящая скорость","KB/s",_currentNetworkDownKbps);
+        AddSystemMetric(batch,timestamp,$"network/{adapterSuffix}/upload_kbps","network","Сеть · исходящая скорость","KB/s",_currentNetworkUpKbps);
 
         try
         {
@@ -301,25 +301,25 @@ public partial class MainWindow : Window
                 double total=drive.TotalSize/1073741824d;
                 double free=drive.AvailableFreeSpace/1073741824d;
                 double used=Math.Max(0,total-free);
-                AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",used);
-                AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",free);
-                AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",total);
-                AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",total>0?used/total*100:null);
+                AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",used);
+                AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",free);
+                AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",total);
+                AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",total>0?used/total*100:null);
             }
             else
             {
-                AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",null);
-                AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
-                AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",null);
-                AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
+                AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",null);
+                AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
+                AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",null);
+                AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
             }
         }
         catch
         {
-            AddSystemMetric(batch,"system/disk/used_gb","disk","Системный том · занято","GB",null);
-            AddSystemMetric(batch,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
-            AddSystemMetric(batch,"system/disk/total_gb","disk","Системный том · всего","GB",null);
-            AddSystemMetric(batch,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
+            AddSystemMetric(batch,timestamp,"system/disk/used_gb","disk","Системный том · занято","GB",null);
+            AddSystemMetric(batch,timestamp,"system/disk/free_gb","disk","Системный том · свободно","GB",null);
+            AddSystemMetric(batch,timestamp,"system/disk/total_gb","disk","Системный том · всего","GB",null);
+            AddSystemMetric(batch,timestamp,"system/disk/usage_percent","disk","Системный том · загрузка","%",null);
         }
 
         writer.TryEnqueueBatch(batch);
@@ -351,14 +351,14 @@ public partial class MainWindow : Window
     }
 
     private static void AddSystemMetric(
-        ICollection<TelemetryWrite> batch,string metricId,string component,string displayName,string unit,double? value)
+        ICollection<TelemetryWrite> batch,DateTimeOffset timestamp,string metricId,string component,string displayName,string unit,double? value)
     {
         var status=value.HasValue&&double.IsFinite(value.Value)
             ?TelemetryValueStatus.Available
             :TelemetryValueStatus.TemporarilyUnavailable;
         batch.Add(new TelemetryWrite(
             new TelemetryMetricDefinition(metricId,metricId,component,displayName,unit),
-            new TelemetrySample(DateTimeOffset.UtcNow,
+            new TelemetrySample(timestamp,
                 value.HasValue&&double.IsFinite(value.Value)?value:null,status)));
     }
 
