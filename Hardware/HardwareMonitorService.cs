@@ -268,7 +268,7 @@ internal sealed class HardwareMonitorService
             if(!sensorSnapshot.IsComplete)
             {
                 enumerationIncomplete=true;
-                Debug.WriteLine($"Sensor collection for {device.HardwareType} '{device.Name}' could not be enumerated completely.");
+                Debug.WriteLine("A hardware sensor collection could not be enumerated completely.");
             }
 
             foreach(var sensor in sensorSnapshot.Items)
@@ -374,8 +374,7 @@ internal sealed class UpdateVisitor:IVisitor
             TimeSpan retryDelay=_retryPolicy.RecordFailure(hardware,_nowUtc);
             FailedHardware.Add(hardware);
             Debug.WriteLine(
-                $"Hardware update failed for {hardware.HardwareType} '{hardware.Name}'. " +
-                $"Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
+                $"Hardware update failed. Retry scheduled in {retryDelay.TotalSeconds:0} seconds. {ex}");
         }
     }
 
