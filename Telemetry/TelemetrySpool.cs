@@ -153,28 +153,36 @@ public sealed class TelemetrySpool
         SpoolEntry? entry;
         lock (_sync)
         {
-            // Retry quarantine moves that previously failed. A permission or filesystem
-            // problem must not make an unreadable oldest batch block later durable batches.
-            foreach (long sequence in _quarantineBlocked.ToArray())
+            // Prefer every readable batch before retrying quarantine. This prevents repeated
+            // filesystem failures from slowing down replay of later durable batches.
+            entry = _pending.Values.FirstOrDefault(
+                candidate => !_quarantineBlocked.Contains(candidate.Sequence));
+
+            if (entry is null && _quarantineBlocked.Count > 0)
             {
-                if (!_pending.TryGetValue(sequence, out var blockedEntry))
+                foreach (long sequence in _quarantineBlocked.ToArray())
                 {
-                    _quarantineBlocked.Remove(sequence);
-                    continue;
+                    if (!_pending.TryGetValue(sequence, out var blockedEntry))
+                    {
+                        _quarantineBlocked.Remove(sequence);
+                        continue;
+                    }
+
+                    try
+                    {
+                        QuarantineEntry(blockedEntry);
+                        _quarantineBlocked.Remove(sequence);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Keep the original file intact. A later call retries after other
+                        // readable batches have been processed.
+                    }
                 }
 
-                try
-                {
-                    QuarantineEntry(blockedEntry);
-                    _quarantineBlocked.Remove(sequence);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Keep the original file intact and skip it for this read attempt.
-                }
+                entry = _pending.Values.FirstOrDefault(
+                    candidate => !_quarantineBlocked.Contains(candidate.Sequence));
             }
-
-            entry = _pending.Values.FirstOrDefault(candidate => !_quarantineBlocked.Contains(candidate.Sequence));
         }
 
         if (entry is null)
