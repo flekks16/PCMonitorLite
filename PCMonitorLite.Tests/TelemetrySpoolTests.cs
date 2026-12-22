@@ -180,6 +180,36 @@ public sealed class TelemetrySpoolTests
 
 
     [Fact]
+    public async Task Writer_AttachesSpoolAfterStartupAndUsesItForLaterFailures()
+    {
+        string directory = CreateTempDirectory();
+        var store = new SwitchableTelemetryStore { FailWrites = true };
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 4,
+            maxAttempts: 1,
+            recoveryRetryInterval: TimeSpan.FromMilliseconds(10));
+        var spool = new TelemetrySpool(Path.Combine(directory, "spool"));
+
+        Assert.True(writer.TryAttachSpool(spool));
+        Assert.False(writer.TryAttachSpool(new TelemetrySpool(Path.Combine(directory, "second-spool"))));
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("stored-after-attach")));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 1);
+
+        store.FailWrites = false;
+        await Task.Delay(30);
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("new-after-recovery")));
+        await WaitUntilAsync(() => spool.PendingBatchCount == 0 && store.SavedMetricIds.Count == 2);
+
+        await writer.DisposeAsync();
+
+        Assert.Equal(new[] { "stored-after-attach", "new-after-recovery" }, store.SavedMetricIds);
+        Assert.Equal(0, writer.FailedSampleCount);
+        await store.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Writer_ReplayAfterCommitAcknowledgementFailure_DoesNotDuplicateSamples()
     {
         string directory = CreateTempDirectory();
