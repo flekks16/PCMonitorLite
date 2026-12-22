@@ -17,7 +17,12 @@ public sealed class TelemetryWriter : IAsyncDisposable
     private readonly TimeSpan _recoveryRetryInterval;
     private readonly int _maxReplayBatchesPerCycle;
     private readonly object _disposeLock = new();
+    private readonly object _stateLock = new();
+    private readonly CancellationTokenSource _shutdownCancellation = new();
     private Task? _disposeTask;
+    private Task<TelemetryWriterShutdownResult>? _shutdownTask;
+    private IReadOnlyList<TelemetryWrite>? _currentBatch;
+    private int _emergencyShutdown;
     private long _droppedSampleCount;
     private long _failedSampleCount;
     private long _spoolFailureCount;
@@ -63,6 +68,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public int SpoolPendingBatchCount => _spool?.PendingBatchCount ?? 0;
     public long SpoolPendingBytes => _spool?.PendingBytes ?? 0;
     public string? LastError => Volatile.Read(ref _lastError);
+    public bool IsWorkerStopped => _workerTask.IsCompleted;
 
     /// <summary>
     /// Copies and queues a complete polling snapshot without waiting for database or disk I/O.
@@ -90,8 +96,31 @@ public sealed class TelemetryWriter : IAsyncDisposable
 
     private async Task ProcessQueueAsync()
     {
-        await foreach (var batch in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
-            await ProcessBatchAsync(batch).ConfigureAwait(false);
+        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            IReadOnlyList<TelemetryWrite>? batch;
+            lock (_stateLock)
+            {
+                if (Volatile.Read(ref _emergencyShutdown) != 0)
+                    return;
+                if (!_queue.Reader.TryRead(out batch))
+                    continue;
+                _currentBatch = batch;
+            }
+
+            try
+            {
+                await ProcessBatchAsync(batch).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    if (ReferenceEquals(_currentBatch, batch))
+                        _currentBatch = null;
+                }
+            }
+        }
     }
 
     private async Task ProcessBatchAsync(IReadOnlyList<TelemetryWrite> batch)
@@ -104,7 +133,9 @@ public sealed class TelemetryWriter : IAsyncDisposable
                 return;
             }
 
-            bool backlogCleared = await ReplayPendingBatchesAsync().ConfigureAwait(false);
+            bool backlogCleared = await ReplayPendingBatchesAsync(_shutdownCancellation.Token).ConfigureAwait(false);
+            if (Volatile.Read(ref _emergencyShutdown) != 0)
+                return;
             if (!backlogCleared)
             {
                 PersistToSpool(batch);
@@ -112,11 +143,14 @@ public sealed class TelemetryWriter : IAsyncDisposable
             }
         }
 
-        if (await TrySaveWithRetriesAsync(batch).ConfigureAwait(false))
+        if (await TrySaveWithRetriesAsync(batch, _shutdownCancellation.Token).ConfigureAwait(false))
         {
             Volatile.Write(ref _lastError, null);
             return;
         }
+
+        if (Volatile.Read(ref _emergencyShutdown) != 0)
+            return;
 
         if (_spool is not null)
         {
@@ -128,21 +162,26 @@ public sealed class TelemetryWriter : IAsyncDisposable
         Interlocked.Add(ref _failedSampleCount, batch.Count);
     }
 
-    private async Task<bool> TrySaveWithRetriesAsync(IReadOnlyCollection<TelemetryWrite> batch)
+    private async Task<bool> TrySaveWithRetriesAsync(
+        IReadOnlyCollection<TelemetryWrite> batch,
+        CancellationToken cancellationToken)
     {
         Exception? lastException = null;
         for (var attempt = 1; attempt <= _maxAttempts; attempt++)
         {
             try
             {
-                await _store.SaveBatchAsync(batch).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                await _store.SaveBatchAsync(batch, cancellationToken).ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex)
             {
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    return false;
                 lastException = ex;
                 if (attempt < _maxAttempts)
-                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt)).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -151,7 +190,7 @@ public sealed class TelemetryWriter : IAsyncDisposable
         return false;
     }
 
-    private async Task<bool> ReplayPendingBatchesAsync()
+    private async Task<bool> ReplayPendingBatchesAsync(CancellationToken cancellationToken)
     {
         if (_spool is null)
             return true;
@@ -162,11 +201,11 @@ public sealed class TelemetryWriter : IAsyncDisposable
             TelemetrySpoolBatch? pending;
             try
             {
-                pending = await _spool.ReadNextAsync().ConfigureAwait(false);
+                pending = await _spool.ReadNextAsync(cancellationToken).ConfigureAwait(false);
                 if (pending is null)
                     return true;
 
-                if (!await TrySaveWithRetriesAsync(pending.Writes).ConfigureAwait(false))
+                if (!await TrySaveWithRetriesAsync(pending.Writes, cancellationToken).ConfigureAwait(false))
                 {
                     _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
                     return false;
@@ -177,6 +216,8 @@ public sealed class TelemetryWriter : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    return false;
                 _nextStoreRetryUtc = DateTime.UtcNow + _recoveryRetryInterval;
                 Volatile.Write(ref _lastError,
                     $"Telemetry spool replay failed; { _spool.PendingBatchCount } batches remain: {ex.Message}");
@@ -199,6 +240,106 @@ public sealed class TelemetryWriter : IAsyncDisposable
             error ?? "Telemetry spool is unavailable; the current batch could not be preserved.");
     }
 
+    /// <summary>
+    /// Completes the queue within a bounded grace period. If the worker cannot drain in time,
+    /// its in-flight and queued batches are copied to the durable spool before the caller may exit.
+    /// The caller must not dispose the store while IsWorkerStopped is false.
+    /// </summary>
+    public Task<TelemetryWriterShutdownResult> ShutdownAsync(
+        TimeSpan gracefulTimeout,
+        TimeSpan emergencySpoolTimeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(gracefulTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(emergencySpoolTimeout, TimeSpan.Zero);
+
+        lock (_disposeLock)
+        {
+            _shutdownTask ??= ShutdownCoreAsync(gracefulTimeout, emergencySpoolTimeout);
+            return _shutdownTask;
+        }
+    }
+
+    private async Task<TelemetryWriterShutdownResult> ShutdownCoreAsync(
+        TimeSpan gracefulTimeout,
+        TimeSpan emergencySpoolTimeout)
+    {
+        Interlocked.Exchange(ref _disposed, 1);
+        _queue.Writer.TryComplete();
+
+        try
+        {
+            await _workerTask.WaitAsync(gracefulTimeout).ConfigureAwait(false);
+            return new TelemetryWriterShutdownResult(
+                GracefulDrainCompleted: true,
+                EmergencySpoolCompleted: true,
+                WorkerStopped: true,
+                EmergencySpoolBatchCount: 0,
+                FailedSampleCount: FailedSampleCount);
+        }
+        catch (TimeoutException)
+        {
+            // The worker is blocked or taking longer than the graceful shutdown budget.
+        }
+
+        List<IReadOnlyList<TelemetryWrite>> pendingBatches = new();
+        lock (_stateLock)
+        {
+            Interlocked.Exchange(ref _emergencyShutdown, 1);
+            if (_currentBatch is not null)
+                pendingBatches.Add(_currentBatch);
+
+            while (_queue.Reader.TryRead(out var queuedBatch))
+                pendingBatches.Add(queuedBatch);
+        }
+
+        try
+        {
+            _shutdownCancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The writer is already shutting down.
+        }
+
+        int failedBefore = checked((int)Math.Min(int.MaxValue, FailedSampleCount));
+        Task spoolTask = Task.Run(() =>
+        {
+            foreach (var batch in pendingBatches)
+                PersistToSpool(batch);
+        });
+
+        bool spoolCompleted;
+        try
+        {
+            await spoolTask.WaitAsync(emergencySpoolTimeout).ConfigureAwait(false);
+            spoolCompleted = true;
+        }
+        catch (TimeoutException)
+        {
+            spoolCompleted = false;
+            Volatile.Write(ref _lastError,
+                "Emergency telemetry spool exceeded its shutdown time budget.");
+        }
+        catch (Exception ex)
+        {
+            spoolCompleted = false;
+            Volatile.Write(ref _lastError, "Emergency telemetry spool failed: " + ex.Message);
+        }
+
+        if (!spoolCompleted && _spool is null)
+        {
+            foreach (var batch in pendingBatches)
+                Interlocked.Add(ref _failedSampleCount, batch.Count);
+        }
+
+        return new TelemetryWriterShutdownResult(
+            GracefulDrainCompleted: false,
+            EmergencySpoolCompleted: spoolCompleted,
+            WorkerStopped: _workerTask.IsCompleted,
+            EmergencySpoolBatchCount: pendingBatches.Count,
+            FailedSampleCount: FailedSampleCount);
+    }
+
     public ValueTask DisposeAsync()
     {
         lock (_disposeLock)
@@ -215,3 +356,10 @@ public sealed class TelemetryWriter : IAsyncDisposable
         await _workerTask.ConfigureAwait(false);
     }
 }
+
+public sealed record TelemetryWriterShutdownResult(
+    bool GracefulDrainCompleted,
+    bool EmergencySpoolCompleted,
+    bool WorkerStopped,
+    int EmergencySpoolBatchCount,
+    long FailedSampleCount);
