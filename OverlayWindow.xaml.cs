@@ -115,7 +115,13 @@ public partial class OverlayWindow : Window
         // The overlay can be configured before Show() creates its HWND.
         // EnsureHandle() creates it so Display Affinity is applied on the first opening too.
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        SetWindowDisplayAffinity(handle, enabled ? 0x00000011u : 0u);
+        Marshal.SetLastPInvokeError(0);
+        if (!SetWindowDisplayAffinity(handle, enabled ? 0x00000011u : 0u))
+        {
+            int error = Marshal.GetLastPInvokeError();
+            System.Diagnostics.Debug.WriteLine(
+                "Could not update overlay capture exclusion (enabled=" + enabled + "): " + error);
+        }
     }
 
     public void SetValues(string cpu, string cpuLoad, string gpu, string gpuLoad, string ram, string vram)
