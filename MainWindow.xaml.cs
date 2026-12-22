@@ -346,7 +346,7 @@ public partial class MainWindow : Window
                         new TelemetrySample(timestamp,null,TelemetryValueStatus.UpdateFailed)));
                 }
             }
-            AddFailedHardwareMetrics(batch,device.SubHardware,failed,timestamp,knownMetrics,seenMetricIds);
+            AddFailedHardwareMetrics(batch,device.SubHardware,failedHardware,failed,timestamp,knownMetrics,seenMetricIds);
         }
     }
 
