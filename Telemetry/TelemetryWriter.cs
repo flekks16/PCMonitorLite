@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Microsoft.Data.Sqlite;
 
 namespace PCMonitorLite.Telemetry;
 
@@ -26,6 +27,9 @@ public sealed class TelemetryWriter : IAsyncDisposable
     private long _droppedSampleCount;
     private long _failedSampleCount;
     private long _spoolFailureCount;
+    private long _transientSqliteFailureCount;
+    private long _permanentSqliteFailureCount;
+    private long _unknownSqliteFailureCount;
     private string? _lastError;
     private DateTime _nextStoreRetryUtc = DateTime.MinValue;
     private int _disposed;
@@ -65,6 +69,9 @@ public sealed class TelemetryWriter : IAsyncDisposable
     public long DroppedSampleCount => Interlocked.Read(ref _droppedSampleCount);
     public long FailedSampleCount => Interlocked.Read(ref _failedSampleCount);
     public long SpoolFailureCount => Interlocked.Read(ref _spoolFailureCount);
+    public long TransientSqliteFailureCount => Interlocked.Read(ref _transientSqliteFailureCount);
+    public long PermanentSqliteFailureCount => Interlocked.Read(ref _permanentSqliteFailureCount);
+    public long UnknownSqliteFailureCount => Interlocked.Read(ref _unknownSqliteFailureCount);
     public int SpoolPendingBatchCount => _spool?.PendingBatchCount ?? 0;
     public long SpoolPendingBytes => _spool?.PendingBytes ?? 0;
     public int SpoolQuarantinedBatchCount => _spool?.QuarantinedBatchCount ?? 0;
@@ -186,7 +193,28 @@ public sealed class TelemetryWriter : IAsyncDisposable
             {
                 if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
                     return false;
+
                 lastException = ex;
+                if (ex is SqliteException sqliteException)
+                {
+                    var failureKind = SqliteErrorClassifier.Classify(
+                        sqliteException.SqliteErrorCode,
+                        sqliteException.SqliteExtendedErrorCode);
+
+                    if (failureKind == SqliteFailureKind.Permanent)
+                    {
+                        Interlocked.Increment(ref _permanentSqliteFailureCount);
+                        Volatile.Write(ref _lastError,
+                            $"Permanent SQLite failure (code {sqliteException.SqliteErrorCode}, extended {sqliteException.SqliteExtendedErrorCode}): {sqliteException.Message}");
+                        break;
+                    }
+
+                    if (failureKind == SqliteFailureKind.Transient)
+                        Interlocked.Increment(ref _transientSqliteFailureCount);
+                    else
+                        Interlocked.Increment(ref _unknownSqliteFailureCount);
+                }
+
                 if (attempt < _maxAttempts)
                 {
                     try
@@ -201,8 +229,13 @@ public sealed class TelemetryWriter : IAsyncDisposable
             }
         }
 
-        Volatile.Write(ref _lastError,
-            $"Telemetry batch failed after {_maxAttempts} attempts: {lastException?.Message ?? "unknown storage error"}");
+        if (lastException is not SqliteException { } permanent
+            || SqliteErrorClassifier.Classify(permanent.SqliteErrorCode, permanent.SqliteExtendedErrorCode)
+                != SqliteFailureKind.Permanent)
+        {
+            Volatile.Write(ref _lastError,
+                $"Telemetry batch failed after {_maxAttempts} attempts: {lastException?.Message ?? "unknown storage error"}");
+        }
         return false;
     }
 
