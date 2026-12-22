@@ -360,6 +360,32 @@ public sealed class TelemetrySpoolTests
     }
 
     [Fact]
+    public async Task Writer_ReportsSampleLossWhenSpoolDirectoryBecomesUnavailable()
+    {
+        string directory = CreateTempDirectory();
+        var spool = new TelemetrySpool(directory);
+        Directory.Delete(directory, recursive: true);
+        await File.WriteAllTextAsync(directory, "blocks spool directory");
+
+        var store = new SwitchableTelemetryStore { FailWrites = true };
+        var writer = new TelemetryWriter(
+            store,
+            queueCapacity: 2,
+            maxAttempts: 1,
+            spool: spool);
+
+        Assert.True(writer.TryEnqueueBatch(CreateBatch("cannot-be-preserved")));
+        await WaitUntilAsync(() => writer.FailedSampleCount == 1);
+
+        Assert.Equal(1, writer.SpoolFailureCount);
+        Assert.Contains("Could not persist telemetry spool batch", writer.LastError ?? string.Empty);
+        Assert.Equal(0, writer.SpoolPendingBatchCount);
+
+        await writer.DisposeAsync();
+        await store.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Shutdown_WhenStoreStalls_SpoolsInFlightAndQueuedBatches()
     {
         string directory = CreateTempDirectory();
