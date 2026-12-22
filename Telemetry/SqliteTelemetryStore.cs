@@ -92,7 +92,7 @@ public sealed class SqliteTelemetryStore : ITelemetryStore
 
                     ALTER TABLE TelemetrySamples ADD COLUMN EventId TEXT NULL;
                     CREATE UNIQUE INDEX IF NOT EXISTS IX_TelemetrySamples_EventId
-                        ON TelemetrySamples (EventId) WHERE EventId IS NOT NULL;
+                        ON TelemetrySamples (EventId);
                     PRAGMA user_version = 2;
                     """;
                 await migrationCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
