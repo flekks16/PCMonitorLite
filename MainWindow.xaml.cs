@@ -1438,9 +1438,11 @@ public partial class MainWindow : Window
                 &&sensor.SensorType is (
                     SensorType.Temperature or SensorType.Clock or SensorType.Power
                     or SensorType.Load or SensorType.Fan);
-            bool relevantBoardFan=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Motherboard
-                &&sensor.SensorType==SensorType.Fan;
-            if(isCpuDiagnostic&&!relevantCpuSensor&&!relevantBoardFan)
+            bool relevantBoardSensor=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Motherboard
+                &&sensor.SensorType is (
+                    SensorType.Temperature or SensorType.Clock or SensorType.Power
+                    or SensorType.Load or SensorType.Fan);
+            if(isCpuDiagnostic&&!relevantCpuSensor&&!relevantBoardSensor)
                 continue;
             if(!isCpuDiagnostic&&(sensor.UpdateFailed
                 ||!sensor.Value.HasValue
