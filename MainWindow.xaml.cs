@@ -412,7 +412,8 @@ public partial class MainWindow : Window
                 _cachedCpuTemperatureSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature);
                 _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
-                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1");
+                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Clock);
                 _cachedCpuPowerSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Power);
                 _cachedGpuTemperatureSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
@@ -483,7 +484,7 @@ public partial class MainWindow : Window
             UpdateTemperatureRing(CpuTempRing,cpuT,ref _lastCpuRingTemperature); UpdateTemperatureRing(GpuTempRing,gpuT,ref _lastGpuRingTemperature);
             if(isNewHardwareSnapshot)
             {
-                _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu);
+                _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu,HardwareType.Motherboard);
                 _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd,HardwareType.GpuIntel);
             }
             else if(hardwareSnapshot is null)
@@ -1423,10 +1424,8 @@ public partial class MainWindow : Window
     {
         // CPU diagnostics intentionally retain unavailable and failed readings. Hiding those
         // entries makes it impossible to distinguish an absent sensor from a failed read.
-        bool isCpu=hardwareType==HardwareType.Cpu
-            &&secondaryHardwareType is null
-            &&tertiaryHardwareType is null;
-        var items=new List<string>(isCpu?16:8);
+        bool isCpuDiagnostic=hardwareType==HardwareType.Cpu;
+        var items=new List<string>(isCpuDiagnostic?24:8);
         var seen=new HashSet<string>(StringComparer.Ordinal);
         int matchingCount=0;
         foreach(var sensor in sensors)
@@ -1435,11 +1434,15 @@ public partial class MainWindow : Window
                 &&sensor.HardwareType!=secondaryHardwareType
                 &&sensor.HardwareType!=tertiaryHardwareType)
                 continue;
-            if(isCpu&&sensor.SensorType is not (
-                SensorType.Temperature or SensorType.Clock or SensorType.Power
-                or SensorType.Load or SensorType.Fan))
+            bool relevantCpuSensor=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Cpu
+                &&sensor.SensorType is (
+                    SensorType.Temperature or SensorType.Clock or SensorType.Power
+                    or SensorType.Load or SensorType.Fan);
+            bool relevantBoardFan=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Motherboard
+                &&sensor.SensorType==SensorType.Fan;
+            if(isCpuDiagnostic&&!relevantCpuSensor&&!relevantBoardFan)
                 continue;
-            if(!isCpu&&(sensor.UpdateFailed
+            if(!isCpuDiagnostic&&(sensor.UpdateFailed
                 ||!sensor.Value.HasValue
                 ||!float.IsFinite(sensor.Value.Value)
                 ||sensor.SensorType is not (SensorType.Temperature or SensorType.Clock or SensorType.Power)))
@@ -1460,23 +1463,23 @@ public partial class MainWindow : Window
                 :sensor.Value.HasValue&&float.IsFinite(sensor.Value.Value)
                     ?$"{sensor.Value.Value:0.0} {unit}"
                     :"Н/Д";
-            string item=isCpu
-                ?$"{sensor.Name} [{sensor.SensorType}] = {reading} · ID: {sensor.MetricId}"
+            string item=isCpuDiagnostic
+                ?$"{sensor.HardwareType} · {sensor.Name} [{sensor.SensorType}] = {reading} · ID: {sensor.MetricId}"
                 :$"{sensor.Name}: {reading}";
             if(seen.Add(item))
                 items.Add(item);
-            if(items.Count==(isCpu?16:8))
+            if(items.Count==(isCpuDiagnostic?24:8))
                 break;
         }
 
-        if(isCpu)
+        if(isCpuDiagnostic)
         {
-            string header=$"CPU-датчиков для диагностики: {matchingCount}.";
+            string header=$"CPU/плата: датчиков для диагностики: {matchingCount}.";
             if(matchingCount>items.Count)
                 header+=$" Показаны первые {items.Count}.";
             return items.Count>0
                 ?header+Environment.NewLine+string.Join(Environment.NewLine,items)
-                :"CPU-датчики температуры, частоты, мощности, нагрузки и вентиляторов не обнаружены.";
+                 :"Датчики CPU и вентиляторов платы не обнаружены.";
         }
 
         return items.Count>0
