@@ -1421,32 +1421,67 @@ public partial class MainWindow : Window
         HardwareType? secondaryHardwareType=null,
         HardwareType? tertiaryHardwareType=null)
     {
-        var items=new List<string>(8);
+        // CPU diagnostics intentionally retain unavailable and failed readings. Hiding those
+        // entries makes it impossible to distinguish an absent sensor from a failed read.
+        bool isCpu=hardwareType==HardwareType.Cpu
+            &&secondaryHardwareType is null
+            &&tertiaryHardwareType is null;
+        var items=new List<string>(isCpu?16:8);
         var seen=new HashSet<string>(StringComparer.Ordinal);
+        int matchingCount=0;
         foreach(var sensor in sensors)
         {
-            if((sensor.HardwareType!=hardwareType
-                    &&sensor.HardwareType!=secondaryHardwareType
-                    &&sensor.HardwareType!=tertiaryHardwareType)
-                ||sensor.UpdateFailed
+            if(sensor.HardwareType!=hardwareType
+                &&sensor.HardwareType!=secondaryHardwareType
+                &&sensor.HardwareType!=tertiaryHardwareType)
+                continue;
+            if(isCpu&&sensor.SensorType is not (
+                SensorType.Temperature or SensorType.Clock or SensorType.Power
+                or SensorType.Load or SensorType.Fan))
+                continue;
+            if(!isCpu&&(sensor.UpdateFailed
                 ||!sensor.Value.HasValue
                 ||!float.IsFinite(sensor.Value.Value)
-                ||sensor.SensorType is not (SensorType.Temperature or SensorType.Clock or SensorType.Power))
+                ||sensor.SensorType is not (SensorType.Temperature or SensorType.Clock or SensorType.Power)))
                 continue;
+
+            matchingCount++;
             string unit=sensor.SensorType switch
             {
                 SensorType.Temperature=>"°C",
                 SensorType.Clock=>"МГц",
                 SensorType.Power=>"Вт",
-                _=>string.Empty
+                SensorType.Load or SensorType.Control or SensorType.Level or SensorType.Humidity=>"%",
+                SensorType.Fan=>"об/мин",
+                _=>sensor.Unit
             };
-            string item=$"{sensor.Name}: {sensor.Value:0.0} {unit}";
+            string reading=sensor.UpdateFailed
+                ?"ошибка чтения"
+                :sensor.Value.HasValue&&float.IsFinite(sensor.Value.Value)
+                    ?$"{sensor.Value.Value:0.0} {unit}"
+                    :"Н/Д";
+            string item=isCpu
+                ?$"{sensor.Name} [{sensor.SensorType}] = {reading} · ID: {sensor.MetricId}"
+                :$"{sensor.Name}: {reading}";
             if(seen.Add(item))
                 items.Add(item);
-            if(items.Count==8)
+            if(items.Count==(isCpu?16:8))
                 break;
         }
-        return items.Count>0?string.Join(Environment.NewLine,items):"Дополнительные датчики не предоставлены оборудованием.";
+
+        if(isCpu)
+        {
+            string header=$"CPU-датчиков для диагностики: {matchingCount}.";
+            if(matchingCount>items.Count)
+                header+=$" Показаны первые {items.Count}.";
+            return items.Count>0
+                ?header+Environment.NewLine+string.Join(Environment.NewLine,items)
+                :"CPU-датчики температуры, частоты, мощности, нагрузки и вентиляторов не обнаружены.";
+        }
+
+        return items.Count>0
+            ?string.Join(Environment.NewLine,items)
+            :"Дополнительные датчики не предоставлены оборудованием.";
     }
 
     private static void UpdateTemperatureRing(System.Windows.Shapes.Path ring,float? temperature,ref float? previousTemperature)
