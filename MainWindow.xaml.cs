@@ -1437,17 +1437,8 @@ public partial class MainWindow : Window
                 &&sensor.HardwareType!=tertiaryHardwareType
                 &&sensor.HardwareType!=quaternaryHardwareType)
                 continue;
-            bool relevantCpuSensor=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Cpu
-                &&sensor.SensorType is (
-                    SensorType.Temperature or SensorType.Clock or SensorType.Power
-                    or SensorType.Load or SensorType.Fan);
-            bool relevantBoardSensor=isCpuDiagnostic
-                &&sensor.HardwareType is (HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController)
-                &&sensor.SensorType is (
-                    SensorType.Temperature or SensorType.Clock or SensorType.Power
-                    or SensorType.Load or SensorType.Fan);
-            if(isCpuDiagnostic&&!relevantCpuSensor&&!relevantBoardSensor)
-                continue;
+            // CPU diagnostics intentionally include every sensor type so voltage, current,
+            // frequency and other board telemetry are not silently omitted.
             if(!isCpuDiagnostic&&(sensor.UpdateFailed
                 ||!sensor.Value.HasValue
                 ||!float.IsFinite(sensor.Value.Value)
