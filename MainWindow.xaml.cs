@@ -409,12 +409,10 @@ public partial class MainWindow : Window
                 // Resolve all dashboard sensors once per immutable hardware snapshot.
                 // The worker publishes a new snapshot every poll; repeated UI ticks can
                 // reuse these references without rescanning the full sensor collection.
-                _cachedCpuTemperatureSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")
-                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature);
+                _cachedCpuTemperatureSource=HardwareSensorSelector.FindCpuSensor(sensors,SensorType.Temperature,"CPU Package");
                 _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Load);
-                _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")
-                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Clock);
+                _cachedCpuClockSource=HardwareSensorSelector.FindCpuSensor(sensors,SensorType.Clock,"CPU Core #1");
                 _cachedCpuPowerSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Power);
                 _cachedGpuTemperatureSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Temperature)
