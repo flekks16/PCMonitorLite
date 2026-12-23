@@ -1465,7 +1465,9 @@ public partial class MainWindow : Window
                 :$"{sensor.Name}: {reading}";
             if(seen.Add(item))
                 items.Add(item);
-            if(items.Count==(isCpuDiagnostic?64:8))
+            // Keep the compact GPU summary bounded, but never truncate CPU/board diagnostics.
+            // Sensor enumeration order is provider-dependent and must not hide later CPU channels.
+            if(!isCpuDiagnostic&&items.Count==8)
                 break;
         }
 
