@@ -558,7 +558,7 @@ public partial class MainWindow : Window
                     continue;
                 string key=item.MetricId;
                 double? rpm=!item.UpdateFailed&&item.Value is float value&&float.IsFinite(value)&&value>=0?value:null;
-                currentFans[key]=($"{item.HardwareType} · {item.Name}",rpm);
+                currentFans[key]=($"{item.HardwareType} · {item.HardwareName} · {item.Name}",rpm);
                 if(!_fanChannels.TryGetValue(key,out var view))
                 {
                     // Hardware identifiers can change after driver or device replacement.
