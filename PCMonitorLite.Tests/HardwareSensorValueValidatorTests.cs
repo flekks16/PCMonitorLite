@@ -14,6 +14,7 @@ public sealed class HardwareSensorValueValidatorTests
     [InlineData(SensorType.Control, 50f, true)]
     [InlineData(SensorType.Humidity, 101f, false)]
     [InlineData(SensorType.Data, 0f, true)]
+    [InlineData(SensorType.Power, 0f, true)]
     [InlineData(SensorType.Data, -1f, false)]
     [InlineData(SensorType.SmallData, -0.5f, false)]
     [InlineData(SensorType.Fan, 1800f, true)]
