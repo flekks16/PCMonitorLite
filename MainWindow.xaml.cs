@@ -1467,7 +1467,7 @@ public partial class MainWindow : Window
                     ?$"{sensor.Value.Value:0.0} {unit}"
                     :"Н/Д";
             string item=isCpuDiagnostic
-                ?$"{sensor.HardwareType} · {sensor.Name} [{sensor.SensorType}] = {reading} · ID: {sensor.MetricId}"
+                ?$"{sensor.HardwareType} · {sensor.HardwareName} · {sensor.Name} [{sensor.SensorType}] = {reading} · ID: {sensor.MetricId}"
                 :$"{sensor.Name}: {reading}";
             if(seen.Add(item))
                 items.Add(item);
