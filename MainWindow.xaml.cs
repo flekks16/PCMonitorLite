@@ -1427,7 +1427,7 @@ public partial class MainWindow : Window
         // CPU diagnostics intentionally retain unavailable and failed readings. Hiding those
         // entries makes it impossible to distinguish an absent sensor from a failed read.
         bool isCpuDiagnostic=hardwareType==HardwareType.Cpu;
-        var items=new List<string>(isCpuDiagnostic?24:8);
+        var items=new List<string>(isCpuDiagnostic?64:8);
         var seen=new HashSet<string>(StringComparer.Ordinal);
         int matchingCount=0;
         foreach(var sensor in sensors)
@@ -1474,7 +1474,7 @@ public partial class MainWindow : Window
                 :$"{sensor.Name}: {reading}";
             if(seen.Add(item))
                 items.Add(item);
-            if(items.Count==(isCpuDiagnostic?24:8))
+            if(items.Count==(isCpuDiagnostic?64:8))
                 break;
         }
 
