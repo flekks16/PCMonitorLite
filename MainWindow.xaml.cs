@@ -485,7 +485,7 @@ public partial class MainWindow : Window
             UpdateTemperatureRing(CpuTempRing,cpuT,ref _lastCpuRingTemperature); UpdateTemperatureRing(GpuTempRing,gpuT,ref _lastGpuRingTemperature);
             if(isNewHardwareSnapshot)
             {
-                _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu,HardwareType.Motherboard);
+                _cachedCpuExtraSensors=FormatExtraSensors(sensors,HardwareType.Cpu,HardwareType.Motherboard,HardwareType.SuperIO,HardwareType.EmbeddedController);
                 _cachedGpuExtraSensors=FormatExtraSensors(sensors,HardwareType.GpuNvidia,HardwareType.GpuAmd,HardwareType.GpuIntel);
             }
             else if(hardwareSnapshot is null)
@@ -1421,7 +1421,8 @@ public partial class MainWindow : Window
         IReadOnlyList<HardwareSensorSnapshot> sensors,
         HardwareType hardwareType,
         HardwareType? secondaryHardwareType=null,
-        HardwareType? tertiaryHardwareType=null)
+        HardwareType? tertiaryHardwareType=null,
+        HardwareType? quaternaryHardwareType=null)
     {
         // CPU diagnostics intentionally retain unavailable and failed readings. Hiding those
         // entries makes it impossible to distinguish an absent sensor from a failed read.
@@ -1433,13 +1434,15 @@ public partial class MainWindow : Window
         {
             if(sensor.HardwareType!=hardwareType
                 &&sensor.HardwareType!=secondaryHardwareType
-                &&sensor.HardwareType!=tertiaryHardwareType)
+                &&sensor.HardwareType!=tertiaryHardwareType
+                &&sensor.HardwareType!=quaternaryHardwareType)
                 continue;
             bool relevantCpuSensor=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Cpu
                 &&sensor.SensorType is (
                     SensorType.Temperature or SensorType.Clock or SensorType.Power
                     or SensorType.Load or SensorType.Fan);
-            bool relevantBoardSensor=isCpuDiagnostic&&sensor.HardwareType==HardwareType.Motherboard
+            bool relevantBoardSensor=isCpuDiagnostic
+                &&sensor.HardwareType is (HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController)
                 &&sensor.SensorType is (
                     SensorType.Temperature or SensorType.Clock or SensorType.Power
                     or SensorType.Load or SensorType.Fan);
