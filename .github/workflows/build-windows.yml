@@ -2,23 +2,48 @@ name: Build PC Monitor Lite
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/graphite-glass-dashboard ]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
+      - name: Run telemetry tests
+        run: dotnet test .\PCMonitorLite.Tests\PCMonitorLite.Tests.csproj -c Release
       - name: Publish self-contained Windows x64 EXE
         run: dotnet publish .\PCMonitorLite.csproj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true
+      - name: Verify published third-party notices
+        shell: pwsh
+        run: |
+          $publish = ".\bin\Release\net10.0-windows\win-x64\publish"
+          $required = @(
+            "THIRD-PARTY-NOTICES.md",
+            "LICENSES/MPL-2.0.txt",
+            "LICENSES/Apache-2.0.txt",
+            "LICENSES/SQLitePCLRaw-NOTICE.txt",
+            "LICENSES/MIT.txt",
+            "LICENSES/Mono-LICENSE.txt",
+            "LICENSES/DOTNET-THIRD-PARTY-NOTICES.txt"
+          )
+          foreach ($relativePath in $required) {
+            $fullPath = Join-Path $publish $relativePath
+            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+              throw "Required third-party notice is missing from publish output: $relativePath"
+            }
+          }
+
       - name: Upload EXE artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: PCMonitorLite-v0.3-win-x64
-          path: .\bin\Release\net8.0-windows\win-x64\publish\PCMonitorLite.exe
+          name: flekks-v0.3-win-x64
+          path: .\bin\Release\net10.0-windows\win-x64\publish\**
           if-no-files-found: error

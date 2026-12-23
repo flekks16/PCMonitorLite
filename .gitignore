@@ -1,0 +1,26 @@
+# Visual Studio / IDE
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# .NET build and publish output
+**/bin/
+**/obj/
+TestResults/
+**/TestResults/
+publish/
+
+# Local diagnostics and runtime data
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Operating system files
+.DS_Store
+Thumbs.db
