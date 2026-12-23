@@ -66,7 +66,7 @@ public partial class MainWindow : Window
     private HardwareSensorSnapshot? _cachedDiskTemperatureSource, _cachedWearSensorSource;
     private HardwareSensorSnapshot? _cachedCpuTemperatureSource, _cachedCpuLoadSource, _cachedCpuClockSource, _cachedCpuPowerSource;
     private HardwareSensorSnapshot? _cachedGpuTemperatureSource, _cachedGpuLoadSource, _cachedGpuClockSource, _cachedGpuPowerSource;
-    private HardwareSensorSnapshot? _cachedVramUsedSource, _cachedVramTotalSource;
+    private HardwareSensorSnapshot? _cachedVramUsedSource, _cachedVramTotalSource, _cachedVramSharedUsedSource, _cachedVramSharedTotalSource;
     private readonly Dictionary<string,TelemetryMetricDefinition> _knownSensorMetrics=new(StringComparer.Ordinal);
     private readonly Dictionary<string,TelemetryMetricDefinition> _systemMetricDefinitions=new(StringComparer.Ordinal);
     // Reused on the UI thread; TelemetryWriter copies the batch before returning from TryEnqueueBatch.
@@ -424,12 +424,39 @@ public partial class MainWindow : Window
                 _cachedGpuClockSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Clock)
                     ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Clock)
                     ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Clock);
-                _cachedVramUsedSource=FindDataSensor(sensors,HardwareType.GpuNvidia,"GPU Memory Used")
-                    ??FindDataSensor(sensors,HardwareType.GpuAmd,"GPU Memory Used")
-                    ??FindDataSensor(sensors,HardwareType.GpuIntel,"GPU Memory Used");
-                _cachedVramTotalSource=FindDataSensor(sensors,HardwareType.GpuNvidia,"GPU Memory Total")
-                    ??FindDataSensor(sensors,HardwareType.GpuAmd,"GPU Memory Total")
-                    ??FindDataSensor(sensors,HardwareType.GpuIntel,"GPU Memory Total");
+                HardwareSensorSnapshot? gpuMemoryAnchor=_cachedGpuTemperatureSource
+                    ??_cachedGpuLoadSource
+                    ??_cachedGpuClockSource;
+                if(gpuMemoryAnchor is null)
+                {
+                    foreach(var sensor in sensors)
+                    {
+                        if(sensor.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel
+                            &&sensor.SensorType is SensorType.SmallData or SensorType.Data
+                            &&sensor.Name.Contains("Memory",StringComparison.OrdinalIgnoreCase))
+                        {
+                            gpuMemoryAnchor=sensor;
+                            break;
+                        }
+                    }
+                }
+
+                if(gpuMemoryAnchor is not null)
+                {
+                    var gpuMemory=GpuMemorySensorSelector.Select(
+                        sensors,gpuMemoryAnchor.HardwareType,gpuMemoryAnchor.HardwareName);
+                    _cachedVramUsedSource=gpuMemory.DedicatedUsed;
+                    _cachedVramTotalSource=gpuMemory.DedicatedTotal;
+                    _cachedVramSharedUsedSource=gpuMemory.SharedUsed;
+                    _cachedVramSharedTotalSource=gpuMemory.SharedTotal;
+                }
+                else
+                {
+                    _cachedVramUsedSource=null;
+                    _cachedVramTotalSource=null;
+                    _cachedVramSharedUsedSource=null;
+                    _cachedVramSharedTotalSource=null;
+                }
                 _cachedGpuPowerSource=FindSensor(sensors,HardwareType.GpuNvidia,SensorType.Power)
                     ??FindSensor(sensors,HardwareType.GpuAmd,SensorType.Power)
                     ??FindSensor(sensors,HardwareType.GpuIntel,SensorType.Power);
@@ -450,6 +477,8 @@ public partial class MainWindow : Window
             float? gpuF=_cachedGpuClockSource?.Value;
             float? vram=GetDataInGb(_cachedVramUsedSource);
             float? vramTotal=GetDataInGb(_cachedVramTotalSource);
+            float? sharedVram=GetDataInGb(_cachedVramSharedUsedSource);
+            float? sharedVramTotal=GetDataInGb(_cachedVramSharedTotalSource);
             float? gpuP=_cachedGpuPowerSource?.Value;
             // Storage sensor discovery only changes with a new hardware snapshot.
             // Reuse the selected sensor references on the intervening UI ticks.
@@ -499,7 +528,12 @@ public partial class MainWindow : Window
             GpuLoadBar.Visibility=gpuL.HasValue?Visibility.Visible:Visibility.Collapsed;
             if(cpuL.HasValue) CpuLoadBar.Value=Math.Clamp(cpuL.Value,0,100);
             if(gpuL.HasValue) GpuLoadBar.Value=Math.Clamp(gpuL.Value,0,100);
-            VramUsed.Text=vram.HasValue?FmtData(vram):"Н/Д"; VramDetails.Text=vramTotal.HasValue?$"из {FmtData(vramTotal)}": "Датчик видеопамяти";
+            VramUsed.Text=vram.HasValue
+                ?$"Dedicated: {FmtData(vram)}"+(vramTotal.HasValue?$" / {FmtData(vramTotal)}":"")
+                :"Dedicated: Н/Д";
+            VramDetails.Text=sharedVram.HasValue
+                ?$"Shared: {FmtData(sharedVram)}"+(sharedVramTotal.HasValue?$" / {FmtData(sharedVramTotal)}":"")
+                :"Shared: Н/Д";
             double ramPercent=memoryAvailable?Math.Clamp(used/total*100,0,100):0;
             RamUsed.Text=memoryAvailable?$"{used:0.0} / {total:0.0} ГБ":"Н/Д";
             RamPercent.Text=memoryAvailable?$"Использование {ramPercent:0}% · доступно {free:0.0} ГБ":"Сведения об оперативной памяти недоступны";
