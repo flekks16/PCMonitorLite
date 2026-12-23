@@ -411,7 +411,8 @@ public partial class MainWindow : Window
                 // reuse these references without rescanning the full sensor collection.
                 _cachedCpuTemperatureSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature,"CPU Package")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Temperature);
-                _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total");
+                _cachedCpuLoadSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Load,"CPU Total")
+                    ??FindSensor(sensors,HardwareType.Cpu,SensorType.Load);
                 _cachedCpuClockSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Clock,"CPU Core #1")
                     ??FindSensor(sensors,HardwareType.Cpu,SensorType.Clock);
                 _cachedCpuPowerSource=FindSensor(sensors,HardwareType.Cpu,SensorType.Power,"CPU Package")
